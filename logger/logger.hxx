@@ -29,10 +29,13 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include <unistd.h>  // isatty, sysconf(_SC_PAGESIZE)
+
 #include <atomic>
 #include <cassert>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>  // std::getenv
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -44,10 +47,6 @@
 #include <string_view>
 #include <thread>
 #include <utility>
-
-#include <unistd.h>  // isatty, sysconf(_SC_PAGESIZE)
-
-#include <cstdlib>  // std::getenv
 
 #ifdef __APPLE__
 #include <mach/mach.h>
