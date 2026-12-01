@@ -3,7 +3,7 @@
 /**
  * @file limits.hxx
  * @brief Cooperative time limits and memory limits.
- * @version 3.0.1
+ * @version 4.0.0
  *
  * @details
  * Two self-contained limiter classes — `TimeLimiter` and `MemoryLimiter` —

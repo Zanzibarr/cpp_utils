@@ -3,7 +3,7 @@
 /**
  * @file ansi_colors.hxx
  * @brief Shared ANSI escape-code constants and TTY-aware colour wrappers.
- * @version 1.0.0
+ * @version 2.0.0
  *
  * @details
  * Provides two layers in namespace `ansi`:

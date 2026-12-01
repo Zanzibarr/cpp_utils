@@ -142,6 +142,8 @@ For use inside the `validate` callback. Reject the command line by throwing `cli
 | `add_header_line(line)` | Appends a custom line to the header |
 | `require_file<Name>()` | Throws unless `--Name` is an existing regular file |
 | `require_parent_dir<Name>()` | Throws unless the directory of `--Name` exists (empty path = ok) |
+| `open_input(path)` / `open_input<Name>()` | Opens a file for reading, returns `std::ifstream`; logs FATAL on any error |
+| `open_output(path)` / `open_output<Name>()` | Same, for writing (`std::ofstream`) |
 
 ### Common arguments
 
@@ -356,6 +358,8 @@ print_reports(Report::TIMERS | Report::COUNTERS);       // exactly these
 Reports are logged at `RAW` level, so they reach the console and the log file. Like any `RAW` message, they are filtered out at `--log_level success` and above.
 
 `Report` values: `TIMERS`, `COUNTERS`, `GAUGES`, `HISTOGRAMS`, `SERIES`, `NONE`, `ALL`. `stats_requested()` is `true` when `--stats` was passed.
+
+The report API (`stats()`, `stats_requested()`, `exclude_reports()`, `has_report()`, `print_reports()`, `set_series_preview()`) is public, so `main` can call `solver.print_reports()` after `run_guarded()`.
 
 ## Output
 

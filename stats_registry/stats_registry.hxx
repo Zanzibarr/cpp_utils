@@ -3,7 +3,7 @@
 /**
  * @file stats_registry.hxx
  * @brief Counters, gauges, and histograms registry built on top of TimerRegistry.
- * @version 2.2.0
+ * @version 3.0.0
  *
  * @details
  * `StatsRegistry` extends `TimerRegistry` (from `timer.hxx`) with three

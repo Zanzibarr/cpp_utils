@@ -76,7 +76,7 @@ lg.info("server started");
 lg.success("all tests passed");
 lg.warning("low disk space");
 lg.error("connection refused");
-lg.fatal("unrecoverable error");   // flushes and calls _Exit
+lg.fatal("unrecoverable error");   // flushes and calls abort()
 ```
 
 Both APIs have equivalent per-call cost. The stream path accumulates into a
@@ -132,7 +132,9 @@ The stream variant is marginally cheaper when filtered because `log_stream` dest
                (optional)    (optional)
 ```
 
-Colors are applied per level on the console; file output is always plain text.
+Colors are applied per level on the console; file output is always plain text. Escape codes are emitted only when the stream is a terminal and `NO_COLOR` is unset or empty, so piped output is clean.
+
+A `<<` operand that itself logs (`lg.info() << f()` with `f()` logging) is safe: the inner stream gets a private buffer.
 
 ## Performance
 

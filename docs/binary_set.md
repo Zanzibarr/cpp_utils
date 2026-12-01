@@ -28,6 +28,7 @@ bool r       = bs[elem];          // subscript (read-only)
 
 std::size_t n = bs.size();        // number of elements (maintained counter)
 bool empty    = bs.empty();
+bool full     = bs.full();         // size() == capacity()
 
 bs.clear();   // remove all
 bs.fill();    // add all in [0, capacity)

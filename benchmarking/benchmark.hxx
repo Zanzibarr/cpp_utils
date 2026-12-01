@@ -3,7 +3,7 @@
 /**
  * @file benchmark.hxx
  * @brief Micro-benchmark framework with per-iteration timing and statistical output.
- * @version 1.0.0
+ * @version 2.0.0
  *
  * @details
  * Benchmarks are registered with `BENCH_SUITE` / `BENCH_CASE` macros at

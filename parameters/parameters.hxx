@@ -3,7 +3,7 @@
 /**
  * @file parameters.hxx
  * @brief O(1) compile-time named parameter registry with type-safe get/set.
- * @version 1.1.0
+ * @version 2.0.0
  *
  * @details
  * `ParameterRegistry` stores named values indexed by `CTString` literals.

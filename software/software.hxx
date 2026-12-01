@@ -3,7 +3,7 @@
 /**
  * @file software.hxx
  * @brief Interface for a piece of software (with CLI) that needs logging/stats/book-keeping.
- * @version 0.0.1
+ * @version 0.1.0
  *
  * @details
  * `Software` is a toolkit base class: it owns an `ArgParser`, the resulting
@@ -64,6 +64,7 @@
 #include <ctime>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <functional>
 #include <limits>
 #include <new>
@@ -437,6 +438,33 @@ class Software {
     template <CTString Name>
     void require_parent_dir() const {
         check_parent_dir(Name.view(), arg<Name, std::string>());
+    }
+
+    // ── files ──────────────────────────────────────────────────────────
+
+    /**
+     * Opens `path` for reading (default mode `std::ios::in`).  Logs FATAL (and aborts)
+     * if the file does not exist, is not a regular file, or cannot be opened.
+     */
+    [[nodiscard]] auto open_input(const std::string& path, std::ios::openmode mode = std::ios::in) -> std::ifstream {
+        return open_stream<std::ifstream>(path, mode | std::ios::in, "reading");
+    }
+
+    /** `open_input(--Name)`: opens the file named by a string parameter. */
+    template <CTString Name>
+    [[nodiscard]] auto open_input(std::ios::openmode mode = std::ios::in) -> std::ifstream {
+        return open_input(arg<Name, std::string>(), mode);
+    }
+
+    /** Opens `path` for writing (default mode `std::ios::out`).  Logs FATAL (and aborts) on any error. */
+    [[nodiscard]] auto open_output(const std::string& path, std::ios::openmode mode = std::ios::out) -> std::ofstream {
+        return open_stream<std::ofstream>(path, mode | std::ios::out, "writing");
+    }
+
+    /** `open_output(--Name)`: opens the file named by a string parameter. */
+    template <CTString Name>
+    [[nodiscard]] auto open_output(std::ios::openmode mode = std::ios::out) -> std::ofstream {
+        return open_output(arg<Name, std::string>(), mode);
     }
 
     // ── logging ────────────────────────────────────────────────────────
@@ -842,6 +870,7 @@ class Software {
         stats_.series_reset<Name>();
     }
 
+   public:
     // ── reports ────────────────────────────────────────────────────────
 
     /** Direct access to the registry, for anything the helpers above do not cover. */
@@ -871,6 +900,9 @@ class Software {
         const auto wanted = [&](Report r) { return (reports & r) != Report::NONE; };
         std::string text;
         const auto section = [&](std::string_view title, const std::string& body) {  // same 52-column box as StatsRegistry
+            if (body.empty()) {
+                return;  // nothing recorded: skip the section
+            }
             text += text.empty() ? "" : "\n";
             text += std::format("══ {} Report ", title);
             for (std::size_t i = title.size(); i < 39; ++i) {
@@ -897,9 +929,12 @@ class Software {
         while (!text.empty() && text.back() == '\n') {
             text.pop_back();
         }
-        logger_.log() << text;
+        if (!text.empty()) {
+            logger_.log() << text;
+        }
     }
 
+   protected:
     [[nodiscard]] auto name() const -> const std::string& { return name_; }
 
     // ── data ───────────────────────────────────────────────────────────
@@ -1013,6 +1048,21 @@ class Software {
         if (!parent.empty() && !std::filesystem::is_directory(parent, err)) {
             throw cli::ParseError(std::format("--{}: directory '{}' does not exist", name, parent.string()));
         }
+    }
+
+    // ── file internals ─────────────────────────────────────────────────
+
+    template <typename Stream>
+    auto open_stream(const std::string& path, std::ios::openmode mode, std::string_view purpose) -> Stream {
+        std::error_code err;
+        if (std::filesystem::is_directory(path, err)) {
+            logger_.fatal() << "unable to open '" << path << "' for " << purpose << ": it is a directory";
+        }
+        Stream stream(path, mode);
+        if (!stream.is_open() || !stream.good()) {
+            logger_.fatal() << "unable to open '" << path << "' for " << purpose;
+        }
+        return stream;
     }
 
     // ── logging internals ──────────────────────────────────────────────

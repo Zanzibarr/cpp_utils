@@ -3,7 +3,7 @@
 /**
  * @file timer.hxx
  * @brief High-resolution timer with per-name statistics accumulation.
- * @version 2.1.0
+ * @version 3.0.0
  *
  * @details
  * Core types:

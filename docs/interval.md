@@ -54,7 +54,8 @@ std::optional<Interval<T>> sect = iv.intersect(other);
 // nullopt if disjoint, otherwise the overlapping sub-interval
 
 iv.expand(amount);        // grow by amount on each side (with overflow checks)
-iv.translate(offset);     // shift by offset (with overflow checks)
+iv.translate(offset);     // shift by offset (with overflow checks; throws std::overflow_error)
+std::string s = static_cast<std::string>(iv);   // "[min, max]" or "[empty]"
 ```
 
 ## Normalization (floating-point only)

@@ -21,7 +21,7 @@ parser.add<"name", Type>()
     .min(0)                   // int range check
     .max(100)
     .allow({"adam", "sgd"})   // restrict to known values
-    .positional(true);        // consume positional arg (no flag name)
+    .positional(true);        // filled from a bare token, in registration order
 ```
 
 **Supported types:** `int`, `double`, `bool`, `std::string`
@@ -52,6 +52,15 @@ std::string opt = parser.get<"optimizer", std::string>();
 if (parser.has<"dropout">()) { ... }
 ```
 
+Values can be set from code, bypassing the CLI (`min`/`max`/`allow` still apply; throws `ParseError` if unregistered):
+
+```cpp
+parser.set<"batch_size">(64);          // name known at compile time
+parser.set("batch_size", 64);          // runtime name
+```
+
+`default_val()` writes the default through to the registry immediately, so it is readable without calling `parse()`. `help_requested(argc, argv)` tells whether `--help`/`-h` appears as an option, without parsing. `registry()` returns a `const ParameterRegistry&` without copying.
+
 Values can also be read through the underlying registry:
 
 ```cpp
@@ -60,7 +69,7 @@ ParameterRegistry& params = parser.parameters();
 
 ## TOML Config Overlay
 
-Pass `--config path.toml` on the command line to load a config file. The built-in TOML parser handles flat `key = value` pairs and optional `[table]` headers.
+Pass `--config path.toml` on the command line to load a config file. The built-in TOML parser handles flat `key = value` pairs; `[table]` headers are ignored.
 
 **Precedence:** defaults < TOML values < explicit CLI flags
 
@@ -79,6 +88,8 @@ The usage line lists required non-positional options (`--name <type>`) followed 
 `print_help()` prints the same table on demand; `help_str()` returns it as a string (e.g. to route it through a logger).
 
 ## Error Handling
+
+Parse rules: a bare bool flag means `true` (the next token is its value only if it is `true/1/yes/false/0/no`); `-5` is a negative number, not a flag, unless `-5` is a registered shorthand; trailing garbage (`4x`) in a number is rejected; a duplicate shorthand throws; in TOML files unknown keys, duplicate keys and lines without `=` throw `ParseError`.
 
 `parser.parse()` throws `ArgParser::ParseError` on unknown flags, type errors, or constraint violations. Use `argparser_parse()` to convert this to a `bool` return with a printed error message.
 

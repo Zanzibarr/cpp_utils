@@ -3,7 +3,7 @@
 /**
  * @file test_framework.hxx
  * @brief Lightweight unit-test framework with fluent expectations and colored output.
- * @version 1.0.0
+ * @version 2.0.0
  *
  * @details
  * Tests are registered with `TEST_SUITE` / `TEST_CASE` macros at static-init

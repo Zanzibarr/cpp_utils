@@ -3,7 +3,7 @@
 /**
  * @file interval.hxx
  * @brief Closed interval [lo, hi] for arithmetic types, with queries and arithmetic.
- * @version 1.0.0
+ * @version 2.0.0
  *
  * @details
  * `Interval<T>` (requires `std::is_arithmetic_v<T>`) represents a closed

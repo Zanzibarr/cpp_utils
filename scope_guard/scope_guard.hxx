@@ -3,7 +3,7 @@
 /**
  * @file scope_guard.hxx
  * @brief RAII scope-guard that executes a callable on scope exit.
- * @version 1.0.0
+ * @version 2.0.0
  *
  * @details
  * Provides `ScopeGuard<F>` and the `ScopeStrategy` enum to control when

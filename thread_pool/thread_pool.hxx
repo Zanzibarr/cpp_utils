@@ -3,7 +3,7 @@
 /**
  * @file thread_pool.hxx
  * @brief Thread pool with per-thread work-stealing queues, future-based result retrieval and barrier synchronisation.
- * @version 2.0.0
+ * @version 3.0.0
  *
  * @details
  * `ThreadPool` manages a fixed set of worker threads, each with its own task

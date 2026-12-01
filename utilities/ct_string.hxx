@@ -3,7 +3,7 @@
 /**
  * @file ct_string.hxx
  * @brief Compile-time string literal usable as a non-type template parameter (C++20).
- * @version 1.0.0
+ * @version 2.0.0
  *
  * @details
  * `CTString<N>` wraps a string literal so it can appear as a template
