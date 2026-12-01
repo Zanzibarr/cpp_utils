@@ -3,7 +3,7 @@
 /**
  * @file timer.hxx
  * @brief High-resolution timer with per-name statistics accumulation.
- * @version 3.0.0
+ * @version 3.0.1
  *
  * @details
  * Core types:
@@ -133,6 +133,25 @@ auto col_min(const std::vector<Row>& rows, std::function<double(const Row&)> fun
     }
     return (best == std::numeric_limits<double>::max()) ? 1.0 : best;
 }
+
+// Formats a report cell: fixed notation with `precision` decimals; if that would not fit
+// in `width` (leaving 1 char as column separator) falls back to scientific
+// notation (3 decimals, at most 11 chars for any finite double), so adjacent
+// columns can never run into each other.
+inline auto fmt_cell(double val, int width, int precision = 2) -> std::string {
+    std::ostringstream fixed;
+    fixed << std::fixed << std::setprecision(precision) << val;
+    if (static_cast<int>(fixed.str().size()) < width) {
+        return fixed.str();
+    }
+    std::ostringstream sci;
+    sci << std::scientific << std::setprecision(3) << val;
+    return sci.str();
+}
+
+// Column width for an integer column: at least `min_width`, grown to fit
+// `max_val` plus a 1-char separator.
+inline auto int_col_width(std::size_t max_val, int min_width) -> int { return std::max(min_width, static_cast<int>(std::to_string(max_val).size()) + 1); }
 
 // ── Shared Welford statistics accumulator ─────────────────────────────────────
 //
@@ -750,22 +769,28 @@ class TimerRegistry {
         auto [dx, ux] = pick_unit(cmin([](const auto& row) { return row.max; }));
 
         constexpr int NAME_WIDTH = 24;
-        constexpr int THREAD_WIDTH = 9;
         constexpr int VALUE_WIDTH = 14;
-        constexpr int THREAD_COLUMNS = 2;
         constexpr int VALUE_COLUMNS = 5;
+        std::size_t max_threads = 0;
+        std::size_t max_calls = 0;
+        for (const auto& row : rows) {
+            max_threads = std::max<std::size_t>(max_threads, row.thread_count);
+            max_calls = std::max<std::size_t>(max_calls, row.call_count);
+        }
+        const int threads_w = int_col_width(max_threads, 9);
+        const int calls_w = int_col_width(max_calls, 9);
 
         auto hdr = [](const char* key, const char* unit) -> std::string { return std::string(key) + "(" + unit + ")"; };
 
-        ost << std::left << std::setw(NAME_WIDTH) << "Timer" << std::right << std::setw(THREAD_WIDTH) << "Threads" << std::setw(THREAD_WIDTH)
-            << "Calls" << std::setw(VALUE_WIDTH) << hdr("Total", ut) << std::setw(VALUE_WIDTH) << hdr("Mean", um) << std::setw(VALUE_WIDTH)
-            << hdr("Min", ui) << std::setw(VALUE_WIDTH) << hdr("Max", ux) << std::setw(VALUE_WIDTH) << hdr("Stddev", um) << "\n"
-            << std::string(NAME_WIDTH + (THREAD_WIDTH * THREAD_COLUMNS) + (VALUE_WIDTH * VALUE_COLUMNS), '-') << "\n";
+        ost << std::left << std::setw(NAME_WIDTH) << "Timer" << std::right << std::setw(threads_w) << "Threads" << std::setw(calls_w) << "Calls"
+            << std::setw(VALUE_WIDTH) << hdr("Total", ut) << std::setw(VALUE_WIDTH) << hdr("Mean", um) << std::setw(VALUE_WIDTH) << hdr("Min", ui)
+            << std::setw(VALUE_WIDTH) << hdr("Max", ux) << std::setw(VALUE_WIDTH) << hdr("Stddev", um) << "\n"
+            << std::string(NAME_WIDTH + threads_w + calls_w + (VALUE_WIDTH * VALUE_COLUMNS), '-') << "\n";
         for (const auto& row : rows) {
-            ost << std::left << std::setw(NAME_WIDTH) << row.name << std::right << std::setw(THREAD_WIDTH) << row.thread_count
-                << std::setw(THREAD_WIDTH) << row.call_count << std::fixed << std::setprecision(2) << std::setw(VALUE_WIDTH) << row.total / dt
-                << std::setw(VALUE_WIDTH) << row.mean / dm << std::setw(VALUE_WIDTH) << row.min / di << std::setw(VALUE_WIDTH) << row.max / dx
-                << std::setw(VALUE_WIDTH) << row.stddev / dm << "\n";
+            ost << std::left << std::setw(NAME_WIDTH) << row.name << std::right << std::setw(threads_w) << row.thread_count << std::setw(calls_w)
+                << row.call_count << std::setw(VALUE_WIDTH) << fmt_cell(row.total / dt, VALUE_WIDTH) << std::setw(VALUE_WIDTH)
+                << fmt_cell(row.mean / dm, VALUE_WIDTH) << std::setw(VALUE_WIDTH) << fmt_cell(row.min / di, VALUE_WIDTH) << std::setw(VALUE_WIDTH)
+                << fmt_cell(row.max / dx, VALUE_WIDTH) << std::setw(VALUE_WIDTH) << fmt_cell(row.stddev / dm, VALUE_WIDTH) << "\n";
         }
 
         return ost.str();
@@ -773,7 +798,8 @@ class TimerRegistry {
 
     /**
      * Prints the merged statistics report.
-     * Numbers are right-aligned, 2 decimal places. Each column independently
+     * Numbers are right-aligned, 2 decimal places (scientific notation if a value
+     * would not fit its column). Each column independently
      * selects the most readable unit based on the smallest value in that column.
      */
     void print_stats_report() const { std::cout << stats_report_to_str(); }
@@ -795,23 +821,27 @@ class TimerRegistry {
 
         constexpr int NAME_WIDTH = 24;
         constexpr int IDW = 24;
-        constexpr int CALL_WIDTH = 8;
         constexpr int VALUE_WIDTH = 14;
         constexpr int VALUE_COLUMNS = 5;
+        std::size_t max_calls = 0;
+        for (const auto& row : rows) {
+            max_calls = std::max<std::size_t>(max_calls, row.call_count);
+        }
+        const int calls_w = int_col_width(max_calls, 8);
 
         auto hdr = [](const char* key, const char* unit) -> std::string { return std::string(key) + "(" + unit + ")"; };
 
-        ost << std::left << std::setw(NAME_WIDTH) << "Timer" << std::setw(IDW) << "Thread ID" << std::right << std::setw(CALL_WIDTH) << "Calls"
+        ost << std::left << std::setw(NAME_WIDTH) << "Timer" << std::setw(IDW) << "Thread ID" << std::right << std::setw(calls_w) << "Calls"
             << std::setw(VALUE_WIDTH) << hdr("Total", ut) << std::setw(VALUE_WIDTH) << hdr("Mean", um) << std::setw(VALUE_WIDTH) << hdr("Min", ui)
             << std::setw(VALUE_WIDTH) << hdr("Max", ux) << std::setw(VALUE_WIDTH) << hdr("Stddev", us) << "\n"
-            << std::string(NAME_WIDTH + IDW + CALL_WIDTH + (VALUE_WIDTH * VALUE_COLUMNS), '-') << "\n";
+            << std::string(NAME_WIDTH + IDW + calls_w + (VALUE_WIDTH * VALUE_COLUMNS), '-') << "\n";
         for (const auto& row : rows) {
             std::ostringstream ostr;
             ostr << row.tid;
-            ost << std::left << std::setw(NAME_WIDTH) << row.name << std::setw(IDW) << ostr.str() << std::right << std::setw(CALL_WIDTH)
-                << row.call_count << std::fixed << std::setprecision(2) << std::setw(VALUE_WIDTH) << row.total / dt << std::setw(VALUE_WIDTH)
-                << row.mean / dm << std::setw(VALUE_WIDTH) << row.min / di << std::setw(VALUE_WIDTH) << row.max / dx << std::setw(VALUE_WIDTH)
-                << row.stddev / ds << "\n";
+            ost << std::left << std::setw(NAME_WIDTH) << row.name << std::setw(IDW) << ostr.str() << std::right << std::setw(calls_w)
+                << row.call_count << std::setw(VALUE_WIDTH) << fmt_cell(row.total / dt, VALUE_WIDTH) << std::setw(VALUE_WIDTH)
+                << fmt_cell(row.mean / dm, VALUE_WIDTH) << std::setw(VALUE_WIDTH) << fmt_cell(row.min / di, VALUE_WIDTH) << std::setw(VALUE_WIDTH)
+                << fmt_cell(row.max / dx, VALUE_WIDTH) << std::setw(VALUE_WIDTH) << fmt_cell(row.stddev / ds, VALUE_WIDTH) << "\n";
         }
         return ost.str();
     }

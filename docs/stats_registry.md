@@ -92,6 +92,7 @@ reg.series_reset<"incumbent">();
 ```cpp
 reg.print_series_report();           // compact preview for each series (first 3 values)
 std::string s = reg.series_report_to_str();   // same report as a string; default shows all values
+std::string t = reg.series_report_to_str(10, origin_ns);   // times relative to origin_ns (steady_clock ns) instead of each series' first point
 
 // Programmatic access: one SeriesRow per name.
 for (auto& row : reg.get_series_report()) {
@@ -117,6 +118,8 @@ for (auto& row : reg.get_series_report()) {
 ```cpp
 reg.print_counter_report();          // all counters
 reg.print_gauge_report();            // all gauges (Welford stats)
+// Gauge columns are fixed-width (4 decimals); values too wide to fit switch to
+// scientific notation (e.g. 9.903e+15) so columns never merge. Counter/Samples widths grow as needed.
 reg.print_histogram_report();        // all histograms + bar charts
 reg.print_series_report();           // all series (timestamped sequences)
 reg.print_stats_report();            // all timers (inherited)

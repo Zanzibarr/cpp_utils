@@ -3,7 +3,7 @@
 /**
  * @file software.hxx
  * @brief Interface for a piece of software (with CLI) that needs logging/stats/book-keeping.
- * @version 0.1.0
+ * @version 0.2.0
  *
  * @details
  * `Software` is a toolkit base class: it owns an `ArgParser`, the resulting
@@ -423,6 +423,22 @@ class Software {
 
     /** Collects a warning, logged right after the header; for use during `parse()` (e.g. from `validate`). */
     void add_parse_warning(std::string warning) { parse_warnings_.push_back(std::move(warning)); }
+
+    /**
+     * For `validate`: rewrites string parameter `--Name` as an absolute, lexically
+     * normalised path (relative paths resolve against the current directory).
+     * Empty values are left untouched.
+     *
+     * @throws cli::ParseError if `Name` is not registered.
+     */
+    template <CTString Name>
+    void make_absolute() {
+        const auto& path = arg<Name, std::string>();
+        if (path.empty()) {
+            return;
+        }
+        set_arg<Name>(std::filesystem::absolute(path).lexically_normal().string());
+    }
 
     /** For `validate`: throws a `cli::ParseError` unless `--Name` names an existing regular file. */
     template <CTString Name>
@@ -923,7 +939,7 @@ class Software {
             section("Histogram", stats_.histogram_report_to_str());
         }
         if (wanted(Report::SERIES)) {
-            section("Series", stats_.series_report_to_str(series_preview_));
+            section("Series", stats_.series_report_to_str(series_preview_, start_.time_since_epoch().count()));
         }
 
         while (!text.empty() && text.back() == '\n') {

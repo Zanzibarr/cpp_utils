@@ -141,6 +141,7 @@ TIMERS.print_stats_report();
 - **Hot path** (`start`/`stop`): lock-free after first use per name per thread. Each thread has its own slot array; no shared state is touched.
 - **First use** per name per thread: acquires the registry mutex once to register the slot.
 - **Reports** (`get_stats_report`, `print_*`): acquire the mutex, merge all thread-local data.
+- **Report formatting**: value columns are fixed-width; a value that would not fit is printed in scientific notation (e.g. `9.903e+15`) instead of running into the next column. Integer columns (`Threads`, `Calls`) widen to fit.
 - **Reset**: acquires the mutex, clears all thread-local and merged data.
 
 ## Performance

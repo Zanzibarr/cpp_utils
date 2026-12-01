@@ -3,7 +3,7 @@
 /**
  * @file stats_registry.hxx
  * @brief Counters, gauges, and histograms registry built on top of TimerRegistry.
- * @version 3.0.0
+ * @version 3.1.1
  *
  * @details
  * `StatsRegistry` extends `TimerRegistry` (from `timer.hxx`) with three
@@ -41,6 +41,7 @@
 #include <iostream>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -274,11 +275,14 @@ class StatsRegistry : public TimerRegistry {
         for (const auto& row : rows) {
             name_width = std::max(name_width, row.name.size() + 2);
         }
-        constexpr int VAL_WIDTH = 14;
-        ost << std::left << std::setw(static_cast<int>(name_width)) << "Counter" << std::right << std::setw(VAL_WIDTH) << "Value" << "\n"
-            << std::string(name_width + VAL_WIDTH, '-') << "\n";
+        int val_width = 14;
         for (const auto& row : rows) {
-            ost << std::left << std::setw(static_cast<int>(name_width)) << row.name << std::right << std::setw(VAL_WIDTH) << row.value << "\n";
+            val_width = std::max(val_width, static_cast<int>(std::to_string(row.value).size()) + 1);
+        }
+        ost << std::left << std::setw(static_cast<int>(name_width)) << "Counter" << std::right << std::setw(val_width) << "Value" << "\n"
+            << std::string(name_width + val_width, '-') << "\n";
+        for (const auto& row : rows) {
+            ost << std::left << std::setw(static_cast<int>(name_width)) << row.name << std::right << std::setw(val_width) << row.value << "\n";
         }
         return ost.str();
     }
@@ -361,17 +365,23 @@ class StatsRegistry : public TimerRegistry {
         for (const auto& row : rows) {
             name_width = std::max(name_width, row.name.size() + 2);
         }
-        constexpr int TAG_WIDTH = 9;
         constexpr int VAL_WIDTH = 14;
         constexpr int NUM_VALUE_COLUMNS = 5;
-        ost << std::left << std::setw(static_cast<int>(name_width)) << "Gauge" << std::right << std::setw(TAG_WIDTH) << "Samples"
+        std::size_t max_count = 0;
+        for (const auto& row : rows) {
+            max_count = std::max(max_count, row.count);
+        }
+        const int tag_width = timer_detail::int_col_width(max_count, 9);
+        ost << std::left << std::setw(static_cast<int>(name_width)) << "Gauge" << std::right << std::setw(tag_width) << "Samples"
             << std::setw(VAL_WIDTH) << "Total" << std::setw(VAL_WIDTH) << "Mean" << std::setw(VAL_WIDTH) << "Min" << std::setw(VAL_WIDTH) << "Max"
             << std::setw(VAL_WIDTH) << "Stddev" << "\n"
-            << std::string(name_width + TAG_WIDTH + (VAL_WIDTH * NUM_VALUE_COLUMNS), '-') << "\n";
+            << std::string(name_width + tag_width + (VAL_WIDTH * NUM_VALUE_COLUMNS), '-') << "\n";
         for (const auto& row : rows) {
-            ost << std::left << std::setw(static_cast<int>(name_width)) << row.name << std::right << std::setw(TAG_WIDTH) << row.count << std::fixed
-                << std::setprecision(4) << std::setw(VAL_WIDTH) << row.total << std::setw(VAL_WIDTH) << row.mean << std::setw(VAL_WIDTH) << row.min
-                << std::setw(VAL_WIDTH) << row.max << std::setw(VAL_WIDTH) << row.stddev << "\n";
+            ost << std::left << std::setw(static_cast<int>(name_width)) << row.name << std::right << std::setw(tag_width) << row.count
+                << std::setw(VAL_WIDTH) << timer_detail::fmt_cell(row.total, VAL_WIDTH, 4) << std::setw(VAL_WIDTH)
+                << timer_detail::fmt_cell(row.mean, VAL_WIDTH, 4) << std::setw(VAL_WIDTH) << timer_detail::fmt_cell(row.min, VAL_WIDTH, 4)
+                << std::setw(VAL_WIDTH) << timer_detail::fmt_cell(row.max, VAL_WIDTH, 4) << std::setw(VAL_WIDTH)
+                << timer_detail::fmt_cell(row.stddev, VAL_WIDTH, 4) << "\n";
         }
         return ost.str();
     }
@@ -680,7 +690,13 @@ class StatsRegistry : public TimerRegistry {
         return result;
     }
 
-    [[nodiscard]] auto series_report_to_str(std::size_t max_preview = std::numeric_limits<size_t>::max()) const -> std::string {
+    /**
+     * @param max_preview Points shown per series.
+     * @param origin_ns   Time origin (steady_clock ns) the shown times are relative to;
+     *                    default (`nullopt`): each series' own first point.
+     */
+    [[nodiscard]] auto series_report_to_str(std::size_t max_preview = std::numeric_limits<size_t>::max(),
+                                            std::optional<int64_t> origin_ns = std::nullopt) const -> std::string {
         std::stringstream ost;
         const auto rows = get_series_report();
         if (rows.empty()) {
@@ -688,7 +704,7 @@ class StatsRegistry : public TimerRegistry {
         }
         for (const auto& row : rows) {
             const auto& pts = row.points;
-            const int64_t timestamp_0 = pts.front().timestamp_ns;
+            const int64_t timestamp_0 = origin_ns.value_or(pts.front().timestamp_ns);
             ost << "── Series: " << row.name << "  [n=" << pts.size() << "] ──\n  ";
             std::size_t shown = std::min(pts.size(), max_preview);
             for (std::size_t k = 0; k < shown; ++k) {

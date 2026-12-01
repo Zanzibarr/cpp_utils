@@ -140,6 +140,7 @@ For use inside the `validate` callback. Reject the command line by throwing `cli
 | `set_arg<Name>(value)` | Overrides a parsed value (normalisation) and keeps `params()` in sync; `min`/`max`/`allow` still apply |
 | `add_parse_warning(msg)` | Collects a warning, logged right after the header |
 | `add_header_line(line)` | Appends a custom line to the header |
+| `make_absolute<Name>()` | Rewrites `--Name` as an absolute, normalised path (empty = untouched) |
 | `require_file<Name>()` | Throws unless `--Name` is an existing regular file |
 | `require_parent_dir<Name>()` | Throws unless the directory of `--Name` exists (empty path = ok) |
 | `open_input(path)` / `open_input<Name>()` | Opens a file for reading, returns `std::ifstream`; logs FATAL on any error |
@@ -356,6 +357,8 @@ print_reports(Report::TIMERS | Report::COUNTERS);       // exactly these
 ```
 
 Reports are logged at `RAW` level, so they reach the console and the log file. Like any `RAW` message, they are filtered out at `--log_level success` and above.
+
+Series times in the report are relative to the `Software` start time (the `start` constructor argument), i.e. the same clock as `elapsed_s()`.
 
 `Report` values: `TIMERS`, `COUNTERS`, `GAUGES`, `HISTOGRAMS`, `SERIES`, `NONE`, `ALL`. `stats_requested()` is `true` when `--stats` was passed.
 
