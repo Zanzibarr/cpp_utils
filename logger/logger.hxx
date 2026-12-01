@@ -317,6 +317,12 @@ class Logger {
         }
     }
 
+    /// `true` while a log file is open.
+    [[nodiscard]] auto has_file() const -> bool {
+        std::lock_guard lock(mutex_);
+        return file_.is_open();
+    }
+
     /// Close the current log file (stdout/stderr output is unaffected).
     void close_file() {
         std::lock_guard lock(mutex_);

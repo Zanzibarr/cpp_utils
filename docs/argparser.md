@@ -72,7 +72,11 @@ optimizer = "sgd"
 
 ## Auto-generated Help
 
+The usage line lists required non-positional options (`--name <type>`) followed by `[options]` and positionals.
+
 `--help` / `-h` prints a formatted table of all arguments with their types, defaults, and descriptions, then exits.
+
+`print_help()` prints the same table on demand; `help_str()` returns it as a string (e.g. to route it through a logger).
 
 ## Error Handling
 

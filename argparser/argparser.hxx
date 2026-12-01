@@ -43,6 +43,7 @@
 #include <iostream>
 #include <optional>
 #include <span>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -188,7 +189,7 @@ struct Arg {
                 throw ParseError("type mismatch: expected bool");
             }
             return Value{value};
-        } else if constexpr (std::is_convertible_v<T, std::string>) {
+        } else if constexpr (std::is_constructible_v<std::string, T> && !std::is_arithmetic_v<T>) {
             if (type != typeid(std::string)) {
                 throw ParseError("type mismatch: expected string");
             }
@@ -347,7 +348,11 @@ class ArgParser {
     // ── help ───────────────────────────────────────────────────────────
 
     /** Prints formatted usage and option descriptions to stdout. */
-    void print_help() const {
+    void print_help() const { std::cout << help_str(); }
+
+    /** Formatted usage and option descriptions, as printed by `print_help()`. */
+    [[nodiscard]] auto help_str() const -> std::string {
+        std::ostringstream out;
         const std::size_t col_width = compute_help_col_width();
 
         auto pad_left = [&](std::string left) -> std::string {
@@ -359,19 +364,25 @@ class ArgParser {
             return left;
         };
 
-        std::cout << "Usage: " << programName_ << " [options]";
+        out << "Usage: " << programName_;
         for (const auto& arg : args_) {
-            if (arg.isPositional) {
-                std::cout << (arg.required ? std::format(" <{}>", arg.name) : std::format(" [{}]", arg.name));
+            if (arg.required && !arg.isPositional) {
+                out << std::format(" --{} <{}>", arg.name, type_to_string(arg.type));
             }
         }
-        std::cout << '\n';
-        if (!description_.empty()) {
-            std::cout << description_ << "\n";
+        out << " [options]";
+        for (const auto& arg : args_) {
+            if (arg.isPositional) {
+                out << (arg.required ? std::format(" <{}>", arg.name) : std::format(" [{}]", arg.name));
+            }
         }
-        std::cout << "\nOptions:\n";
-        std::cout << pad_left("  -h, --help") << "Show this help message\n";
-        std::cout << pad_left("  -C, --config <file>") << "Load parameters from a TOML config file\n";
+        out << '\n';
+        if (!description_.empty()) {
+            out << description_ << "\n";
+        }
+        out << "\nOptions:\n";
+        out << pad_left("  -h, --help") << "Show this help message\n";
+        out << pad_left("  -C, --config <file>") << "Load parameters from a TOML config file\n";
 
         for (const auto& arg : args_) {
             std::string left = arg.isPositional ? "  " + arg.name : "  --" + arg.name;
@@ -379,8 +390,9 @@ class ArgParser {
                 left += std::format(", -{}", arg.shortName);
             }
             left += std::format(" <{}>", type_to_string(arg.type));
-            std::cout << pad_left(std::move(left)) << arg.help << format_arg_annotations(arg) << '\n';
+            out << pad_left(std::move(left)) << arg.help << format_arg_annotations(arg) << '\n';
         }
+        return out.str();
     }
 
    private:

@@ -16,7 +16,7 @@ Cooperative time limiter. Arms a background thread that sets `expired()` to `tru
 ```cpp
 TimeLimiter lim;
 
-lim.set(std::chrono::seconds{5});               // arm for 5 s, no callback
+lim.set(std::chrono::seconds{5});               // arm for 5 s, no callback (any chrono duration)
 lim.set(std::chrono::seconds{5}, callback);     // arm with on-expiry callback
 
 while (!lim.expired()) {
@@ -26,7 +26,7 @@ while (!lim.expired()) {
 lim.cancel();   // disarms background thread (expired() state preserved)
 ```
 
-The polling interval is 50 ms.
+`set()` accepts any `std::chrono` duration (`5s`, `250ms`, ...).
 
 ## `MemoryLimiter`
 
@@ -122,4 +122,4 @@ while (!phase_lim.expired()) {
 
 - `global_limits::time_reached()` / `memory_reached()`: ~1 ns (relaxed atomic load)
 - `TimeLimiter::expired()` / `MemoryLimiter::exceeded()`: ~1–2 ns (single relaxed load)
-- Polling thread wakes every 50 ms (time) / 100 ms (memory) — negligible CPU impact
+- Time limiter sleeps on a condition variable until the deadline (no polling); memory limiter polls every 100 ms — negligible CPU impact

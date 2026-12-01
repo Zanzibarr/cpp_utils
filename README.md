@@ -31,16 +31,18 @@ using namespace utilz;              // or import everything
 | [scope_guard](scope_guard/scope_guard.hxx) | RAII scope-exit/fail/success guard | — | [doc](docs/scope_guard.md) |
 | [limits](limits/limits.hxx) | Cooperative time and memory limits | — | [doc](docs/limits.md) |
 | [thread_pool](thread_pool/thread_pool.hxx) | Fixed-size thread pool, work-stealing, priority, cooperative cancellation | — | [doc](docs/thread_pool.md) |
+| [software](software/software.hxx) | Base class for CLI software: common args, run header, checks, limits, Ctrl+C, RNG, stats | argparser, logger, stats_registry, limits | [doc](docs/software.md) |
 
 ## Dependency Graph
 
 ```
-ct_string ──┬──→ parameters ──→ argparser
-            └──→ timer ──→ stats_registry
-
-ansi_colors ──┬──→ logger
-              ├──→ benchmarking
-              └──→ testing
+ct_string ──┬──→ parameters ──→ argparser ──────┐
+            └──→ timer ──→ stats_registry ───┤
+                                             ├──→ software
+ansi_colors ──┬──→ logger ───────────────────┤
+              ├──→ benchmarking              │
+              └──→ testing                   │
+limits ──────────────────────────────────────┘
 
 binary_set, interval, scope_guard, limits, thread_pool   (no dependencies)
 ```
@@ -63,6 +65,7 @@ Transitive dependency summary:
 | scope_guard | `scope_guard.hxx` |
 | limits | `limits.hxx` |
 | thread_pool | `thread_pool.hxx` |
+| software | `software.hxx`, `argparser.hxx`, `parameters.hxx`, `logger.hxx`, `ansi_colors.hxx`, `stats_registry.hxx`, `timer.hxx`, `limits.hxx`, `ct_string.hxx` |
 
 ## Copying Headers into Your Project
 
@@ -104,7 +107,8 @@ Destination files are **always overwritten** — re-running the script is safe a
 - **Standard:** C++20 — all library headers compile under C++20
 - **Compiler:** a toolchain with `<format>` support is required by `argparser` and `parameters` — GCC ≥ 13, Clang ≥ 17 (libc++) / Clang + libstdc++ 13, AppleClang ≥ 15
 - **Dependencies:** standard library only — no external packages
-- **Threads:** `-pthread` required for `logger` (async mode), `timer`, `stats_registry` and `thread_pool` 
+- **Threads:** `-pthread` required for `logger` (async mode), `timer`, `stats_registry`, `limits`, `thread_pool` and `software`
+- **Platform:** `software` is POSIX-only (`sigaction`, `termios`)
 
 ```bash
 # Typical compile flags

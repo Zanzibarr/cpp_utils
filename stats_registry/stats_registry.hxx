@@ -39,6 +39,7 @@
 #include <cmath>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <mutex>
 #include <sstream>
 #include <stdexcept>
@@ -678,7 +679,7 @@ class StatsRegistry : public TimerRegistry {
         return result;
     }
 
-    [[nodiscard]] auto series_report_to_str(std::size_t max_preview = 3) const -> std::string {
+    [[nodiscard]] auto series_report_to_str(std::size_t max_preview = std::numeric_limits<size_t>::max()) const -> std::string {
         std::stringstream ost;
         const auto rows = get_series_report();
         if (rows.empty()) {

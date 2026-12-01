@@ -94,6 +94,7 @@ lg.set_memory(true);                     // prefix each line with RSS in KB
 
 lg.open_file("run.log");                 // add/switch file output
 lg.close_file();
+bool open = lg.has_file();               // true while a log file is open
 
 lg.flush();                              // in async mode, blocks until queue is drained
 ```

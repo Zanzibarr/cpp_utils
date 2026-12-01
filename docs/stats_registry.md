@@ -90,7 +90,8 @@ reg.series_reset<"incumbent">();
 ### Report
 
 ```cpp
-reg.print_series_report();           // compact preview for each series
+reg.print_series_report();           // compact preview for each series (first 3 values)
+std::string s = reg.series_report_to_str();   // same report as a string; default shows all values
 
 // Programmatic access: one SeriesRow per name.
 for (auto& row : reg.get_series_report()) {

@@ -83,10 +83,10 @@ class [[nodiscard]] TimeLimiter {
     /**
      * Arms the timer.  Cancels any previously running timer first.
      *
-     * @param duration   How long until expiry.
+     * @param duration   How long until expiry (any `std::chrono` duration, e.g. `3s` or `250ms`).
      * @param on_expire  Called from the background thread on expiry (optional).
      */
-    void set(std::chrono::seconds duration, Callback on_expire = nullptr) {
+    void set(Clock::duration duration, Callback on_expire = nullptr) {
         cancel();
         on_expire_ = std::move(on_expire);
 
