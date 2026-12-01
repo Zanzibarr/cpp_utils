@@ -202,7 +202,7 @@ struct WelfordAccumulator {
 
 template <std::size_t Hash>
 struct CtSlotID {
-    static const std::size_t value;
+    static auto value() -> std::size_t;
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -383,8 +383,8 @@ class TimerRegistry {
     static constexpr std::size_t MAX_REGISTRIES = 256;
 
     /**
-     * Assigns a unique sequential slot index to a hash at static-init time.
-     * Called once per unique CTString instantiation via CtSlotID<H>::value.
+     * Assigns a unique sequential slot index to a hash on its first use.
+     * Called once per unique CTString instantiation via CtSlotID<H>::value().
      * Thread-safe: uses a static atomic counter.
      */
     static auto assign_id(std::size_t /*hash*/) -> std::size_t {
@@ -404,7 +404,9 @@ class TimerRegistry {
         }
     }
     ~TimerRegistry() {
-        std::lock_guard lock(mutex_);
+        // lifetime_mutex() first: a ThreadLocal destructor running concurrently either
+        // finishes before this point or sees registry == nullptr afterwards.
+        std::scoped_lock lock(lifetime_mutex(), mutex_);
         for (auto& [tid, local] : live_threads_) {
             local->registry = nullptr;  // prevent dangling pointer access
         }
@@ -454,7 +456,7 @@ class TimerRegistry {
      */
     template <CTString Name>
     void stop() {
-        const std::size_t slot_id = CtSlotID<hash_name(Name)>::value;
+        const std::size_t slot_id = CtSlotID<hash_name(Name)>::value();
         stop(&thread_local_storage().ct_slots[slot_id]);
     }
 
@@ -464,7 +466,7 @@ class TimerRegistry {
      */
     template <CTString Name>
     [[nodiscard]] auto is_running() const -> bool {
-        const std::size_t slot_id = CtSlotID<hash_name(Name)>::value;
+        const std::size_t slot_id = CtSlotID<hash_name(Name)>::value();
         return thread_local_storage().ct_slots[slot_id].timer.is_running();
     }
 
@@ -474,7 +476,7 @@ class TimerRegistry {
      */
     template <CTString Name, timer_detail::ValidDuration D = std::chrono::milliseconds>
     [[nodiscard]] auto elapsed() const -> double {
-        const std::size_t slot_id = CtSlotID<hash_name(Name)>::value;
+        const std::size_t slot_id = CtSlotID<hash_name(Name)>::value();
         return thread_local_storage().ct_slots[slot_id].timer.elapsed<D>();
     }
 
@@ -484,7 +486,7 @@ class TimerRegistry {
      */
     template <CTString Name>
     [[nodiscard]] auto stats() const -> TimerStats {
-        const std::size_t slot_id = CtSlotID<hash_name(Name)>::value;
+        const std::size_t slot_id = CtSlotID<hash_name(Name)>::value();
         return thread_local_storage().ct_slots[slot_id].stats;
     }
 
@@ -496,7 +498,7 @@ class TimerRegistry {
      */
     template <CTString Name>
     void reset() {
-        const std::size_t slot_id = CtSlotID<hash_name(Name)>::value;
+        const std::size_t slot_id = CtSlotID<hash_name(Name)>::value();
         std::lock_guard lock(mutex_);
         for (auto& [tid, local] : live_threads_) {
             if (!local->ct_active[slot_id]) {
@@ -831,6 +833,8 @@ class TimerRegistry {
         TimerRegistry* registry = nullptr;
 
         ~ThreadLocal() {
+            // `registry` is read under lifetime_mutex(): the registry may be being destroyed on another thread.
+            std::lock_guard life_lock(TimerRegistry::lifetime_mutex());
             if (registry == nullptr) {
                 return;
             }
@@ -852,7 +856,7 @@ class TimerRegistry {
 
     template <std::size_t Hash, CTString Name>
     auto ct_get_or_create_slot() -> Slot& {
-        const std::size_t id = CtSlotID<Hash>::value;
+        const std::size_t id = CtSlotID<Hash>::value();
         auto& tloc = thread_local_storage();
 
         if (!tloc.ct_active[id]) {
@@ -912,19 +916,34 @@ class TimerRegistry {
     /** Returns the unique per-instance registry ID used to index thread-local storage.
      *  Subclasses (e.g. StatsRegistry) can use this to share the same index space. */
     auto get_registry_id() const noexcept -> std::size_t { return registry_id_; }
+
+    /**
+     * Process-wide mutex serialising registry destruction against thread-exit
+     * flushes (taken before any registry mutex).  Leaked on purpose so it outlives
+     * every static and thread_local destructor.
+     */
+    static auto lifetime_mutex() -> std::mutex& {
+        static auto* mtx = new std::mutex;
+        return *mtx;
+    }
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
 // CtSlotID<Hash> — maps a compile-time hash to a unique sequential slot index.
 //
-// The static member `value` is initialised exactly once at program startup
-// via TimerRegistry::assign_id(). Every translation unit that uses
-// start<"name">() will instantiate this template for that name's hash,
-// ensuring a consistent ID across the whole program.
+// The ID is assigned once, on the first call, via TimerRegistry::assign_id().
+// A function-local static rather than a static data member: the dynamic
+// initialisation of a static data member of an implicitly instantiated
+// template is unordered with respect to other dynamic initialisations, so a
+// registry used before main() could read the ID before it was assigned (same
+// fix as CtParamID in parameters.hxx).
 // ─────────────────────────────────────────────────────────────────────────────
 
 template <std::size_t Hash>
-const std::size_t CtSlotID<Hash>::value = TimerRegistry::assign_id(Hash);
+auto CtSlotID<Hash>::value() -> std::size_t {
+    static const std::size_t id = TimerRegistry::assign_id(Hash);
+    return id;
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // make_scoped_timer — primary RAII entry point for registry-backed timers

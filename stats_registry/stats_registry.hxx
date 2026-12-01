@@ -78,7 +78,7 @@ struct Histogram {
             ++underflow;
             return;
         }
-        if (val >= high) {
+        if (!(val < high)) {  // also catches NaN, which would make the bucket index below UB
             ++overflow;
             return;
         }
@@ -112,7 +112,7 @@ struct SeriesPoint {
 
 template <std::size_t Hash>
 struct CtStatID {
-    static const std::size_t value;
+    static auto value() -> std::size_t;
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -142,7 +142,8 @@ class StatsRegistry : public TimerRegistry {
     ~StatsRegistry() {
         // Prevent use-after-free: if live threads outlive this registry, their
         // SeriesThreadLocal destructor must not attempt to lock stats_mutex_.
-        std::lock_guard lock(stats_mutex_);
+        // lifetime_mutex() first, as in ~TimerRegistry().
+        std::scoped_lock lock(lifetime_mutex(), stats_mutex_);
         for (auto& [tid, thr_local] : series_live_threads_) {
             thr_local->registry = nullptr;
         }
@@ -173,7 +174,7 @@ class StatsRegistry : public TimerRegistry {
 
     /**
      * Assigns a unique sequential index to a compile-time stat hash.
-     * Called once per unique CTString at static-init time via CtStatID<H>::value.
+     * Called once per unique CTString on first use via CtStatID<H>::value().
      * Thread-safe via a static atomic counter.
      */
     static auto assign_stat_id(std::size_t /*hash*/) -> std::size_t {
@@ -755,17 +756,18 @@ class StatsRegistry : public TimerRegistry {
 
     template <CTString Name>
     static auto ct_stat_id() -> std::size_t {
-        return CtStatID<hash_name(Name)>::value;
+        return CtStatID<hash_name(Name)>::value();
     }
 
     // Shared DCLP helper — registers Name with Kind, sets active_flag.
-    // Fast path: single branch on active_flag (already true after first call).
+    // Fast path: one acquire load of active_flag (already true after first call);
+    // the release store below publishes the name/kind written under the lock.
     template <CTString Name, stats_detail::SlotKind Kind>
-    void ct_ensure_name(bool& active_flag) {
-        if (active_flag) return;
+    void ct_ensure_name(std::atomic<bool>& active_flag) {
+        if (active_flag.load(std::memory_order_acquire)) return;
         const std::size_t idx = ct_stat_id<Name>();
         std::lock_guard lock(stats_mutex_);
-        if (active_flag) return;
+        if (active_flag.load(std::memory_order_relaxed)) return;
         if (!ct_stat_names_[idx].empty() && ct_stat_names_[idx] != Name.view()) {
             throw std::logic_error(std::string("StatsRegistry: FNV-1a hash collision between '") + ct_stat_names_[idx] + "' and '" +
                                    std::string(Name.view()) + "'");
@@ -775,7 +777,7 @@ class StatsRegistry : public TimerRegistry {
         }
         ct_stat_names_[idx] = std::string(Name.view());
         ct_stat_kinds_[idx] = Kind;
-        active_flag = true;
+        active_flag.store(true, std::memory_order_release);
     }
 
     template <CTString Name>
@@ -802,7 +804,7 @@ class StatsRegistry : public TimerRegistry {
 
     // ── Counters — one atomic per slot, lock-free on the hot path ─────────
     std::array<std::atomic<int64_t>, MAX_CT_STATS> ct_counters_{};
-    std::array<bool, MAX_CT_STATS> ct_counter_active_{};
+    std::array<std::atomic<bool>, MAX_CT_STATS> ct_counter_active_{};  // written under stats_mutex_, read lock-free
 
     // ── Gauges — per-entry mutex + Welford stats ──────────────────────────
     struct CtGaugeEntry {
@@ -810,7 +812,7 @@ class StatsRegistry : public TimerRegistry {
         stats_detail::GaugeStats stats;
     };
     std::array<CtGaugeEntry, MAX_CT_STATS> ct_gauges_;
-    std::array<bool, MAX_CT_STATS> ct_gauge_active_{};
+    std::array<std::atomic<bool>, MAX_CT_STATS> ct_gauge_active_{};  // written under stats_mutex_, read lock-free
 
     // ── Histograms — per-entry mutex + optional Histogram ─────────────────
     // histogram_create<n>() initialises hist and sets created = true.
@@ -822,7 +824,7 @@ class StatsRegistry : public TimerRegistry {
         bool created = false;
     };
     std::array<CtHistEntry, MAX_CT_STATS> ct_hist_entries_;
-    std::array<bool, MAX_CT_STATS> ct_hist_active_{};
+    std::array<std::atomic<bool>, MAX_CT_STATS> ct_hist_active_{};  // written under stats_mutex_, read lock-free
 
     // Name table — written once per name on first use, read-only thereafter.
     std::array<std::string, MAX_CT_STATS> ct_stat_names_;
@@ -847,7 +849,7 @@ class StatsRegistry : public TimerRegistry {
     };
 
     std::array<CtSeriesEntry, MAX_CT_STATS> ct_series_entries_;
-    std::array<bool, MAX_CT_STATS> ct_series_active_{};
+    std::array<std::atomic<bool>, MAX_CT_STATS> ct_series_active_{};  // written under stats_mutex_, read lock-free
 
     // Forward declaration so the map type is complete before SeriesThreadLocal is defined.
     struct SeriesThreadLocal;
@@ -864,6 +866,7 @@ class StatsRegistry : public TimerRegistry {
         StatsRegistry* registry = nullptr;
 
         ~SeriesThreadLocal() {
+            std::lock_guard life_lock(TimerRegistry::lifetime_mutex());  // see TimerRegistry::ThreadLocal
             if (registry == nullptr) {
                 return;
             }
@@ -915,11 +918,16 @@ class StatsRegistry : public TimerRegistry {
 // CtStatID — maps a compile-time hash to a unique sequential stat index.
 //
 // Instantiated once per unique CTString across the whole program.
-// The static value is assigned at program startup via StatsRegistry::assign_stat_id().
+// The ID is assigned on the first call via StatsRegistry::assign_stat_id():
+// a function-local static, not a static data member, whose initialisation
+// would be unordered w.r.t. other dynamic initialisation (see CtParamID).
 // ─────────────────────────────────────────────────────────────────────────────
 
 template <std::size_t Hash>
-const std::size_t CtStatID<Hash>::value = StatsRegistry::assign_stat_id(Hash);
+auto CtStatID<Hash>::value() -> std::size_t {
+    static const std::size_t id = StatsRegistry::assign_stat_id(Hash);
+    return id;
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // make_scoped_counter — RAII inc/dec for a compile-time named counter

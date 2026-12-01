@@ -37,6 +37,7 @@
 #include <cctype>
 #include <concepts>
 #include <cstdlib>
+#include <deque>
 #include <format>
 #include <fstream>
 #include <functional>
@@ -229,8 +230,16 @@ class ArgParser {
     explicit ArgParser(std::string programName, std::string description = "")
         : programName_(std::move(programName)), description_(std::move(description)) {}
 
+    // Each Arg's setter captures `this`: a copied or moved parser would write into the original's registry.
+    ArgParser(const ArgParser&) = delete;
+    auto operator=(const ArgParser&) -> ArgParser& = delete;
+    ArgParser(ArgParser&&) = delete;
+    auto operator=(ArgParser&&) -> ArgParser& = delete;
+    ~ArgParser() = default;
+
     /**
      * Registers an argument and returns its descriptor for fluent configuration.
+     * The reference stays valid for the parser's lifetime (later `add()` calls do not invalidate it).
      *
      * @tparam Name  Compile-time argument name (also the key in `ParameterRegistry`).
      * @tparam T     CLI value type: `int`, `double`, `bool`, `std::string`.
@@ -315,6 +324,43 @@ class ArgParser {
         std::invoke(std::forward<Callback>(callback), *this);
     }
 
+    /**
+     * `true` if `--help` / `-h` appears in `argv` as an option, i.e. not as the value of
+     * another option (`--name -h`) or of `--config`.  Mirrors the token walk of `parse()`
+     * without parsing values, so it can run before (and independently of) it.
+     */
+    [[nodiscard]] auto help_requested(int argc, char** argv) const -> bool {
+        const std::span<char*> argv_span(argv, static_cast<std::size_t>(argc));
+        const auto find = [this](auto pred) -> const Arg* {
+            const auto iter = std::ranges::find_if(args_, pred);
+            return iter == args_.end() ? nullptr : &*iter;
+        };
+        for (std::size_t i = 1; i < argv_span.size(); ++i) {
+            const std::string tok = argv_span[i];
+            if (tok == "--help" || tok == "-h") {
+                return true;
+            }
+            if (tok == "--config" || tok == "-C") {
+                ++i;  // skip the path
+                continue;
+            }
+            const Arg* arg = nullptr;
+            if (tok.starts_with("--")) {
+                arg = find([&](const Arg& a) { return a.name == std::string_view(tok).substr(2); });
+            } else if (tok.size() == 2 && tok[0] == '-') {
+                arg = find([&](const Arg& a) { return a.shortName == tok[1]; });
+            }
+            if (arg == nullptr) {
+                continue;  // positional, negative number or unknown flag: parse() reports the latter
+            }
+            const bool has_next = i + 1 < argv_span.size();
+            if (arg->type != typeid(bool) || (has_next && is_bool_literal(argv_span[i + 1]))) {
+                ++i;  // skip the value
+            }
+        }
+        return false;
+    }
+
     // ── accessors ──────────────────────────────────────────────────────
 
     /** Returns `true` if `Name` was set (from CLI, TOML config, or a default value). */
@@ -341,7 +387,7 @@ class ArgParser {
      * Returns the `ParameterRegistry` itself, for a caller that reads parameters for as
      * long as the parser is alive and does not want a copy of the slot array per read.
      * `set()` and `parse()` write through it in place; it is valid until the parser is
-     * destroyed or moved.
+     * destroyed.
      */
     [[nodiscard]] auto registry() const -> const ParameterRegistry& { return reg_; }
 
@@ -449,8 +495,9 @@ class ArgParser {
         short_map_.clear();
         for (std::size_t i = 0; i < args_.size(); ++i) {
             name_map_.emplace(args_[i].name, i);
-            if (args_[i].shortName != 0) {
-                short_map_.emplace(args_[i].shortName, i);
+            if (args_[i].shortName != 0 && !short_map_.emplace(args_[i].shortName, i).second) {
+                throw ParseError(std::format("duplicate short name -{} (--{} and --{})", args_[i].shortName,
+                                             args_[short_map_.at(args_[i].shortName)].name, args_[i].name));
             }
         }
     }
@@ -624,8 +671,8 @@ class ArgParser {
     // ── TOML loader ────────────────────────────────────────────────────
     //
     // Minimal parser: handles flat key = value pairs and an optional
-    // [args] (or any single-level) table header.  Lines that cannot be
-    // matched to a registered argument are silently skipped.
+    // [args] (or any single-level) table header (ignored).  Unknown keys,
+    // duplicate keys and lines without '=' throw ParseError.
 
     void load_toml(const std::string& path) {
         std::ifstream file(path);
@@ -720,14 +767,26 @@ class ArgParser {
 
     template <typename T>
     static auto convert_to_value(const std::string& raw) -> Value {
+        // stoi/stod stop at the first invalid character: reject trailing garbage ("4x", "1.5" for an int).
+        const auto require_full = [&raw](std::size_t pos) {
+            if (pos != raw.size()) {
+                throw ParseError(std::format("'{}' is not a valid number", raw));
+            }
+        };
         if constexpr (std::is_same_v<T, int>) {
-            return Value{std::stoi(raw)};
+            std::size_t pos = 0;
+            const int val = std::stoi(raw, &pos);
+            require_full(pos);
+            return Value{val};
         } else if constexpr (std::is_same_v<T, bool>) {
             return Value{parse_bool(raw)};
         } else if constexpr (std::is_same_v<T, std::string>) {
             return Value{raw};
         } else if constexpr (std::is_same_v<T, double>) {
-            return Value{std::stod(raw)};
+            std::size_t pos = 0;
+            const double val = std::stod(raw, &pos);
+            require_full(pos);
+            return Value{val};
         }
         throw ParseError("unsupported type");
     }
@@ -818,7 +877,7 @@ class ArgParser {
 
     std::string programName_;
     std::string description_;
-    std::vector<Arg> args_;
+    std::deque<Arg> args_;  // deque: add() hands out references that must survive later add() calls
     std::unordered_map<std::string, Value> parsed_;
     ParameterRegistry reg_;
 };

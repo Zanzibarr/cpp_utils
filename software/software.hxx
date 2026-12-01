@@ -222,7 +222,8 @@ class Software {
      * @param validate       Post-parse validation (optional); a thrown `cli::ParseError`
      *                       is reported like any other parse error.
      * @return `false` on a registration, parse or validation error (the error is
-     *         logged, followed by the usage), or if called a second time.
+     *         logged, followed by the usage), if the common arguments cannot be
+     *         applied (e.g. the log file cannot be opened), or if called a second time.
      */
     [[nodiscard]] auto parse(int argc, char** argv, const RegisterCallback& register_args = {}, const ValidateCallback& validate = {}) -> bool {
         if (parsed_) {
@@ -244,19 +245,18 @@ class Software {
             if (register_args) {
                 register_args();
             }
-        } catch (const cli::ParseError& e) {  // duplicate name, reserved shorthand, ...
+        } catch (const std::exception& e) {  // duplicate name, reserved shorthand, too many parameters, ...
             logger_.error() << "argument registration: " << e.what();
             return false;
         }
 
         // Handled here rather than by the parser, which would print to stdout: same tokens it reacts to
-        for (int i = 1; i < argc; ++i) {
-            if (const std::string_view tok = argv[i]; tok == "--help" || tok == "-h") {
-                logger_.log() << parser_.help_str();
-                logger_.flush();
-                release_interrupts();
-                std::exit(EXIT_SUCCESS);
-            }
+        // (an option value spelled "-h", e.g. `--name -h`, is not a help request)
+        if (parser_.help_requested(argc, argv)) {
+            logger_.log() << parser_.help_str();
+            logger_.flush();
+            release_interrupts();
+            std::exit(EXIT_SUCCESS);
         }
 
         try {
@@ -271,8 +271,16 @@ class Software {
             logger_.error() << e.what();
             logger_.log() << parser_.help_str();
             return false;
+        } catch (const std::exception& e) {  // from `validate` (e.g. a type mismatch in arg<>())
+            logger_.error() << "argument validation: " << e.what();
+            return false;
         }
-        apply_common_args();
+        try {
+            apply_common_args();
+        } catch (const std::exception& e) {  // e.g. the log file cannot be opened
+            logger_.error() << e.what();
+            return false;
+        }
         if (header_enabled_) {
             log_header();
         }
@@ -515,7 +523,10 @@ class Software {
         cancel_time_limit();
         global_limits::time_flag.store(false, std::memory_order_release);
         clear_stop(StopReason::TIME_LIMIT);
-        time_end_ = start_ + std::chrono::duration_cast<Clock::duration>(budget);
+        time_end_ = saturating_add(start_, budget);
+        if (time_end_ == Clock::time_point::max()) {
+            return;  // budget beyond the clock's range (e.g. +inf): no limit
+        }
         owns_time_limit_ = true;
         const auto on_expire = [this] {
             global_limits::time_flag.store(true, std::memory_order_release);
@@ -560,7 +571,7 @@ class Software {
      * (~20 ns); prefer `should_stop()` in the tightest loops.
      */
     [[nodiscard]] auto deadline(std::chrono::duration<double> duration) const -> Deadline {
-        return Deadline(std::min(Clock::now() + std::chrono::duration_cast<Clock::duration>(duration), time_end_));
+        return Deadline(std::min(saturating_add(Clock::now(), duration), time_end_));
     }
 
     /** Deadline at the global time limit (never expires without one). */
@@ -852,6 +863,9 @@ class Software {
      */
     void print_reports() { print_reports(static_cast<Report>(static_cast<unsigned>(Report::ALL) & ~static_cast<unsigned>(excluded_reports_))); }
 
+    /** Points shown per series by `print_reports()` (default 10; the last point is always shown). */
+    void set_series_preview(std::size_t points) { series_preview_ = points; }
+
     /** Logs exactly `reports`, ignoring `exclude_reports()`. */
     void print_reports(Report reports) {
         const auto wanted = [&](Report r) { return (reports & r) != Report::NONE; };
@@ -877,7 +891,7 @@ class Software {
             section("Histogram", stats_.histogram_report_to_str());
         }
         if (wanted(Report::SERIES)) {
-            section("Series", stats_.series_report_to_str());
+            section("Series", stats_.series_report_to_str(series_preview_));
         }
 
         while (!text.empty() && text.back() == '\n') {
@@ -895,6 +909,20 @@ class Software {
    private:
     static constexpr std::array<std::string_view, 7> LEVEL_NAMES{"debug", "info", "warning", "raw", "success", "error", "fatal"};
     static constexpr int SIGINT_EXIT_STATUS = 130;
+    static constexpr std::size_t DEFAULT_SERIES_PREVIEW = 10;
+
+    /** `from + duration`, saturated to `time_point::max()` instead of overflowing (huge or +inf durations); negative/NaN = `from`. */
+    static auto saturating_add(Clock::time_point from, std::chrono::duration<double> duration) -> Clock::time_point {
+        if (!(duration.count() > 0.0)) {
+            return from;
+        }
+        // 1 s margin: the double -> integer cast may round past `room` near the clock's limit
+        const std::chrono::duration<double> room = Clock::time_point::max() - from - std::chrono::seconds{1};
+        if (duration >= room) {
+            return Clock::time_point::max();
+        }
+        return from + std::chrono::duration_cast<Clock::duration>(duration);
+    }
 
     // ── CLI internals ──────────────────────────────────────────────────
 
@@ -950,13 +978,13 @@ class Software {
 
     void apply_common_args() {
         const auto& def = common_defaults_;
-        if (has_common_arg(CommonArg::LOG_LEVEL)) {
-            logger_.set_min_level(parse_level(arg<Params::LOG_LEVEL, std::string>()));
-        }
         if (has_common_arg(CommonArg::LOG_FILE)) {
             if (const auto& path = arg<Params::LOG_FILE, std::string>(); !path.empty()) {
-                logger_.open_file(path);
+                logger_.open_file(path);  // before the level: an open failure must not be filtered out
             }
+        }
+        if (has_common_arg(CommonArg::LOG_LEVEL)) {
+            logger_.set_min_level(parse_level(arg<Params::LOG_LEVEL, std::string>()));
         }
         if (has_common_arg(CommonArg::QUIET) && arg<Params::QUIET, bool>()) {
             logger_.set_stdout(false);
@@ -1061,6 +1089,9 @@ class Software {
 
     static void on_sigint(int /*signal*/) {
         if (interrupt_flag_.exchange(true, std::memory_order_relaxed)) {
+            if (termios_saved_) {  // _Exit skips the destructor: give the terminal its ^C echo back (tcsetattr is async-signal-safe)
+                tcsetattr(STDIN_FILENO, TCSANOW, &old_termios_);
+            }
             _Exit(SIGINT_EXIT_STATUS);
         }
         raise_stop(StopReason::INTERRUPT);
@@ -1119,6 +1150,7 @@ class Software {
     CommonArg excluded_ = CommonArg::NONE;
     Report excluded_reports_ = Report::NONE;
     std::uint64_t seed_ = 0;
+    std::size_t series_preview_ = DEFAULT_SERIES_PREVIEW;
     int threads_ = 1;
     bool header_enabled_ = true;
     bool header_params_ = true;

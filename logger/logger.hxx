@@ -35,6 +35,7 @@
 #include <condition_variable>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <queue>
 #include <sstream>
@@ -44,10 +45,12 @@
 #include <thread>
 #include <utility>
 
+#include <unistd.h>  // isatty, sysconf(_SC_PAGESIZE)
+
+#include <cstdlib>  // std::getenv
+
 #ifdef __APPLE__
 #include <mach/mach.h>
-#else
-#include <unistd.h>  // sysconf(_SC_PAGESIZE)
 #endif
 
 #include "../utilities/ansi_colors.hxx"  // TODO: Update to the actual path
@@ -81,7 +84,7 @@ enum class LoggerLevel : int { DEBUG = 0, INFO = 1, WARNING = 2, RAW = 3, SUCCES
  */
 struct LoggerConfig {
     bool to_stdout = true;                      ///< Write to stdout/stderr.
-    bool use_colors = true;                     ///< Emit ANSI escape codes on console.
+    bool use_colors = true;                     ///< Emit ANSI escape codes on console (only to a terminal, and not if NO_COLOR is set).
     bool show_thread = true;                    ///< Prefix each line with a short thread ID.
     bool async = false;                         ///< Dispatch writes to a background thread.
     std::string file_path;                      ///< Non-empty → open this file for plain-text output.
@@ -169,6 +172,7 @@ class Logger {
         std::string buf;
         tl_log_buf sbuf{buf};
         std::ostream stream{&sbuf};
+        bool busy = false;  ///< held by a live log_stream on this thread
     };
 
     static auto get_tl_stream() -> tl_stream_state& {
@@ -200,13 +204,27 @@ class Logger {
         log_stream(Logger* logger_ptr, level lvl, bool exit_on_error = false)
             : lg_(logger_ptr), level_(lvl), exit_on_error_(exit_on_error), active_(lvl >= logger_ptr->min_level_.load(std::memory_order_relaxed)) {
             if (active_) {
-                state_ = &Logger::get_tl_stream();
+                // The thread-local buffer is taken by an enclosing stream when a `<<` operand
+                // itself logs (`lg.info() << f()` with `f()` logging): use a private one then.
+                auto& tl_state = Logger::get_tl_stream();
+                if (tl_state.busy) {
+                    owned_ = std::make_unique<tl_stream_state>();
+                    state_ = owned_.get();
+                } else {
+                    state_ = &tl_state;
+                }
+                state_->busy = true;
                 state_->buf.clear();
             }
         }
 
         log_stream(log_stream&& other) noexcept
-            : lg_(other.lg_), level_(other.level_), state_(other.state_), exit_on_error_(other.exit_on_error_), active_(other.active_) {
+            : lg_(other.lg_),
+              level_(other.level_),
+              state_(other.state_),
+              owned_(std::move(other.owned_)),
+              exit_on_error_(other.exit_on_error_),
+              active_(other.active_) {
             other.moved_ = true;
         }
 
@@ -222,7 +240,7 @@ class Logger {
             return *this;
         }
 
-        /// @warning If used with FATAL level, calls `_Exit()` after flushing this logger's streams.
+        /// @warning If used with FATAL level, calls `abort()` after flushing this logger's streams.
         /// Any other open streams or RAII resources in the process will NOT be cleaned up — destructors are not run.  Use only for truly
         /// unrecoverable errors.
         ~log_stream() {
@@ -232,6 +250,8 @@ class Logger {
             if (!state_->buf.empty()) {
                 lg_->emit_owned(std::move(state_->buf), level_);
             }
+            state_->buf.clear();  // moved-from: valid but unspecified
+            state_->busy = false;
             if (exit_on_error_ && level_ == level::FATAL) {
                 lg_->flush();
                 abort();
@@ -242,6 +262,7 @@ class Logger {
         Logger* lg_;
         level level_;
         tl_stream_state* state_ = nullptr;
+        std::unique_ptr<tl_stream_state> owned_;  ///< only for a nested stream (see constructor)
         bool exit_on_error_ = false;
         bool moved_ = false;
         bool active_;
@@ -356,7 +377,7 @@ class Logger {
     void warning(std::string_view msg) { emit(msg, level::WARNING); }
     void debug(std::string_view msg) { emit(msg, level::DEBUG); }
     void error(std::string_view msg) { emit(msg, level::ERROR); }
-    /// @warning Calls `_Exit()` after flushing this logger's streams.
+    /// @warning Calls `abort()` after flushing this logger's streams.
     /// Any other open streams or RAII resources in the process will NOT be cleaned up — destructors are not run.  Use only for truly unrecoverable
     /// errors.
     [[noreturn]] void fatal(std::string_view msg) {
@@ -373,7 +394,7 @@ class Logger {
     [[nodiscard]] auto warning() -> log_stream { return {this, level::WARNING}; }
     [[nodiscard]] auto debug() -> log_stream { return {this, level::DEBUG}; }
     [[nodiscard]] auto error() -> log_stream { return {this, level::ERROR}; }
-    /// @warning Calls `_Exit()` after flushing this logger's streams.
+    /// @warning Calls `abort()` after flushing this logger's streams.
     /// Any other open streams or RAII resources in the process will NOT be cleaned up — destructors are not run.  Use only for truly
     /// unrecoverable errors.
     [[nodiscard]] auto fatal() -> log_stream { return {this, level::FATAL, true}; }
@@ -441,6 +462,14 @@ class Logger {
                 return {.label = " FATAL ", .color = ansi::codes::bright_red, .use_err = true};
         }
         return {.label = "       ", .color = ansi::codes::white, .use_err = false};
+    }
+
+    // ── Color support ─────────────────────────────────────────────────────────
+
+    /// `fd` is a terminal and NO_COLOR (https://no-color.org) is unset or empty.
+    static auto terminal_colors(int fd) noexcept -> bool {
+        const char* no_color = std::getenv("NO_COLOR");
+        return isatty(fd) == 1 && (no_color == nullptr || no_color[0] == '\0');
     }
 
     // ── Memory sampling ───────────────────────────────────────────────────────
@@ -518,16 +547,17 @@ class Logger {
         constexpr int MS_PER_MINUTE = 60000;
         constexpr int MS_PER_HOUR = 3600000;
 
-        int total_ms = static_cast<int>(elapsed * MS_PER_SECOND);
-        int hours = total_ms / MS_PER_HOUR;
-        int minutes = (total_ms % MS_PER_HOUR) / MS_PER_MINUTE;
-        int seconds = (total_ms % MS_PER_MINUTE) / MS_PER_SECOND;
-        int millis = total_ms % MS_PER_SECOND;
+        // 64-bit: an int overflows after ~24.8 days
+        const long long total_ms = elapsed > 0.0 ? static_cast<long long>(elapsed * MS_PER_SECOND) : 0;
+        const long long hours = total_ms / MS_PER_HOUR;
+        int minutes = static_cast<int>((total_ms % MS_PER_HOUR) / MS_PER_MINUTE);
+        int seconds = static_cast<int>((total_ms % MS_PER_MINUTE) / MS_PER_SECOND);
+        int millis = static_cast<int>(total_ms % MS_PER_SECOND);
 
         // "HH:MM:SS.mmm" = 12 chars + null
         char buf[13];
-        buf[0] = '0' + (hours / 10);
-        buf[1] = '0' + (hours % 10);
+        buf[0] = static_cast<char>('0' + (hours / 10 % 10));
+        buf[1] = static_cast<char>('0' + (hours % 10));
         buf[2] = ':';
         buf[3] = '0' + (minutes / 10);
         buf[4] = '0' + (minutes % 10);
@@ -539,6 +569,9 @@ class Logger {
         buf[10] = '0' + (millis / 10 % 10);
         buf[11] = '0' + (millis % 10);
         buf[12] = '\0';
+        if (hours >= 100) [[unlikely]] {  // more than two hour digits
+            return std::to_string(hours).append(buf + 2, 10);
+        }
         return {buf, 12};  // construct from ptr+len, no strlen scan
     }
 
@@ -562,8 +595,9 @@ class Logger {
     void write_record(const record& rec) {
         const auto [label, color, use_err] = meta_of(rec.lvl);
         const bool has_prefix = rec.lvl != level::RAW;
-        const bool need_plain = file_.is_open() || !to_stdout_ || !use_colors_ || !has_prefix;
-        const bool need_colored = to_stdout_ && use_colors_ && has_prefix;
+        const bool colors = use_colors_ && (use_err ? stderr_colors_ : stdout_colors_);  // no escape codes into pipes/files
+        const bool need_plain = file_.is_open() || !to_stdout_ || !colors || !has_prefix;
+        const bool need_colored = to_stdout_ && colors && has_prefix;
 
         // Compute once, shared between all lines of a multi-line message.
         const std::string time_str = has_prefix ? format_time(rec.elapsed) : std::string{};
@@ -750,6 +784,8 @@ class Logger {
     bool to_stdout_ = true;
     bool use_colors_ = true;
     bool show_thread_ = true;
+    bool stdout_colors_ = terminal_colors(STDOUT_FILENO);  ///< stdout can render ANSI codes
+    bool stderr_colors_ = terminal_colors(STDERR_FILENO);  ///< stderr can render ANSI codes
     std::atomic<bool> show_memory_{false};
     bool async_mode_ = false;
     std::atomic<int> in_flight_{0};
