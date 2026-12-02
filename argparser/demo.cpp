@@ -1,9 +1,15 @@
+#include <array>
 #include <cstdlib>
 #include <iostream>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #include "argparser.hxx"
 
 using namespace utilz;
+
+constexpr std::array<std::string_view, 3> modes{"fast", "slow", "turbo"};
 
 void check_params(cli::ArgParser& parser) {
     auto name = parser.get<"name", std::string>();
@@ -25,9 +31,11 @@ auto main(int argc, char* argv[]) -> int {
         .shorthand('m')
         .description("Operating mode")
         .default_val(std::string("fast"))
-        .allow<std::string>({"fast", "slow", "turbo"});
-    parser.add<"delimiter", std::string>().shorthand('d').description("Single character delimiter").default_val(",");
-    parser.add<"output", std::string>().shorthand('o').description("Output file path").default_val("out.txt");
+        .allow(modes);  // any existing range; allow({"a", "b"}) also works
+    parser.add<"delimiter", std::string>().shorthand('d').description("Single character delimiter").default_val(",").allow({",", ";", "|"});
+    parser.add<"output", std::string>().shorthand('o').description("Output file path (.txt)").default_val("out.txt").allow([](const std::string& v) {
+        return v.ends_with(".txt");
+    });  // predicate: checked on every value, not in --help
     parser.add<"name", std::string>().shorthand('N').description("Your name").require();
     parser.add<"weight", double>().shorthand('w').description("A double variable").default_val(.5).min(-10).max(10);
 

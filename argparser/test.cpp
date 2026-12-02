@@ -10,6 +10,7 @@
  * variables first.
  */
 
+#include <array>
 #include <fstream>
 
 #include "../testing/test_main.hpp"
@@ -330,6 +331,133 @@ TEST_CASE("value in choices is accepted") {
 
     Args args{"prog", "--ap_chok", "sgd"};
     expect_no_throw(parser.parse(args.argc(), args.argv()));
+}
+
+TEST_CASE("allow takes an existing range as choices") {
+    static constexpr std::array<std::string_view, 2> opts{"adam", "sgd"};
+    cli::ArgParser parser("prog");
+    parser.add<"ap_arng", std::string>().allow(opts);
+
+    Args ok{"prog", "--ap_arng", "sgd"};
+    expect_no_throw(parser.parse(ok.argc(), ok.argv()));
+
+    cli::ArgParser parser2("prog");
+    parser2.add<"ap_arng2", std::string>().allow(opts);
+    Args bad{"prog", "--ap_arng2", "rmsprop"};
+    expect_throws(cli::ParseError, parser2.parse(bad.argc(), bad.argv()));
+
+    const std::vector<int> nums{1, 2, 3};
+    cli::ArgParser parser3("prog");
+    parser3.add<"ap_arng3", int>().allow(nums);
+    Args badn{"prog", "--ap_arng3", "4"};
+    expect_throws(cli::ParseError, parser3.parse(badn.argc(), badn.argv()));
+}
+
+TEST_CASE("allow range combines with a predicate") {
+    const std::vector<int> nums{1, 2, 3};
+    cli::ArgParser parser("prog");
+    parser.add<"ap_rpc", int>().allow(nums).allow([](int v) { return v != 2; });
+    Args ok{"prog", "--ap_rpc", "3"};
+    expect_no_throw(parser.parse(ok.argc(), ok.argv()));
+
+    cli::ArgParser parser2("prog");
+    parser2.add<"ap_rpc2", int>().allow(nums).allow([](int v) { return v != 2; });
+    Args rejected{"prog", "--ap_rpc2", "2"};  // in the range, rejected by the predicate
+    expect_throws(cli::ParseError, parser2.parse(rejected.argc(), rejected.argv()));
+}
+
+TEST_CASE("allow range with wrong value type throws ParseError") {
+    cli::ArgParser parser("prog");
+    auto& arg = parser.add<"ap_rwt", int>();
+    const std::vector<std::string> strs{"a"};
+    expect_throws(cli::ParseError, arg.allow(strs));
+}
+
+TEST_CASE("allow generator returning an array still works") {
+    cli::ArgParser parser("prog");
+    parser.add<"ap_agarr", std::string>().allow([] { return std::array<std::string, 2>{"adam", "sgd"}; });
+    Args bad{"prog", "--ap_agarr", "rmsprop"};
+    expect_throws(cli::ParseError, parser.parse(bad.argc(), bad.argv()));
+}
+
+TEST_CASE("allow generator adds its values as choices") {
+    cli::ArgParser parser("prog");
+    parser.add<"ap_agen", std::string>().allow([] { return std::vector<std::string>{"adam", "sgd"}; });
+
+    Args ok{"prog", "--ap_agen", "sgd"};
+    expect_no_throw(parser.parse(ok.argc(), ok.argv()));
+
+    cli::ArgParser parser2("prog");
+    parser2.add<"ap_agen2", std::string>().allow([] { return std::vector<std::string>{"adam", "sgd"}; });
+    Args bad{"prog", "--ap_agen2", "rmsprop"};
+    expect_throws(cli::ParseError, parser2.parse(bad.argc(), bad.argv()));
+}
+
+TEST_CASE("allow generator is evaluated once, at allow() time") {
+    int calls = 0;
+    cli::ArgParser parser("prog");
+    parser.add<"ap_agcnt", int>().allow([&] {
+        ++calls;
+        return std::vector<int>{1, 2};
+    });
+    Args args{"prog", "--ap_agcnt", "2"};
+    parser.parse(args.argc(), args.argv());
+    expect(calls).to_equal(1);
+}
+
+TEST_CASE("allow generator with wrong value type throws ParseError") {
+    cli::ArgParser parser("prog");
+    auto& arg = parser.add<"ap_agty", int>();
+    expect_throws(cli::ParseError, arg.allow([] { return std::vector<std::string>{"a"}; }));
+}
+
+TEST_CASE("allow predicate accepts and rejects int values") {
+    cli::ArgParser parser("prog");
+    parser.add<"ap_apint", int>().allow([](int v) { return v % 2 == 0; });
+    Args ok{"prog", "--ap_apint", "4"};
+    expect_no_throw(parser.parse(ok.argc(), ok.argv()));
+
+    cli::ArgParser parser2("prog");
+    parser2.add<"ap_apint2", int>().allow([](int v) { return v % 2 == 0; });
+    Args bad{"prog", "--ap_apint2", "3"};
+    expect_throws(cli::ParseError, parser2.parse(bad.argc(), bad.argv()));
+}
+
+TEST_CASE("allow predicate works for string and double") {
+    cli::ArgParser parser("prog");
+    parser.add<"ap_apstr", std::string>().allow([](const std::string& v) { return v.starts_with("opt_"); });
+    parser.add<"ap_apdbl", double>().allow([](double v) { return v > 0.0; });
+    Args ok{"prog", "--ap_apstr", "opt_a", "--ap_apdbl", "1.5"};
+    expect_no_throw(parser.parse(ok.argc(), ok.argv()));
+
+    cli::ArgParser parser2("prog");
+    parser2.add<"ap_apstr2", std::string>().allow([](const std::string& v) { return v.starts_with("opt_"); });
+    Args bad{"prog", "--ap_apstr2", "x"};
+    expect_throws(cli::ParseError, parser2.parse(bad.argc(), bad.argv()));
+}
+
+TEST_CASE("allow predicate applies to set()") {
+    cli::ArgParser parser("prog");
+    parser.add<"ap_apset", int>().allow([](int v) { return v < 10; });
+    expect_throws(cli::ParseError, parser.set<"ap_apset">(11));
+}
+
+TEST_CASE("allow predicate combines with choices and min") {
+    cli::ArgParser parser("prog");
+    parser.add<"ap_apcomb", int>().allow({1, 2, 3}).allow([](int v) { return v != 2; }).min(1);
+    Args bad{"prog", "--ap_apcomb", "2"};
+    expect_throws(cli::ParseError, parser.parse(bad.argc(), bad.argv()));
+
+    cli::ArgParser parser2("prog");
+    parser2.add<"ap_apcomb2", int>().allow({1, 2, 3}).allow([](int v) { return v != 2; });
+    Args ok{"prog", "--ap_apcomb2", "3"};
+    expect_no_throw(parser2.parse(ok.argc(), ok.argv()));
+}
+
+TEST_CASE("allow with callable of wrong parameter type throws ParseError") {
+    cli::ArgParser parser("prog");
+    auto& arg = parser.add<"ap_apwrong", int>();
+    expect_throws(cli::ParseError, arg.allow([](const std::vector<int>&) { return true; }));
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

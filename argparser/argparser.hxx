@@ -3,7 +3,7 @@
 /**
  * @file argparser.hxx
  * @brief CLI argument parser with fluent builder API and optional TOML config overlay.
- * @version 3.0.0
+ * @version 3.1.0
  *
  * @details
  * `ArgParser` parses `argv` into a `ParameterRegistry` (from `parameters.hxx`)
@@ -43,6 +43,7 @@
 #include <functional>
 #include <iostream>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <sstream>
 #include <stdexcept>
@@ -82,9 +83,10 @@ struct Arg {
     std::type_index type{typeid(void)};
 
     std::optional<Value> defaultValue;
-    std::optional<Value> minValue;  // inclusive, for int/double
-    std::optional<Value> maxValue;  // inclusive, for int/double
-    std::vector<Value> choices;     // allowed values (any type)
+    std::optional<Value> minValue;                     // inclusive, for int/double
+    std::optional<Value> maxValue;                     // inclusive, for int/double
+    std::vector<Value> choices;                        // allowed values (any type)
+    std::function<bool(const Value&)> allowPredicate;  // optional programmatic allow-check
 
     std::function<void(const Value&)> setter;  // populates the ParameterRegistry on parse()
 
@@ -172,6 +174,9 @@ struct Arg {
         return *this;
     }
 
+    /**
+     * Restricts the argument to a fixed set of values.
+     */
     template <typename T>
     auto allow(std::initializer_list<T> list) -> Arg& {
         for (auto val : list) {
@@ -180,8 +185,68 @@ struct Arg {
         return *this;
     }
 
+    /**
+     * Restricts the argument to the values of an existing range (array, vector, span, ...).
+     * Values are appended to the choices, like the `initializer_list` overload.
+     */
+    template <std::ranges::input_range R>
+    auto allow(const R& range) -> Arg& {
+        for (const auto& val : range) {
+            choices.emplace_back(normalize_and_store(val));
+        }
+        return *this;
+    }
+
+    /**
+     * Restricts the argument programmatically, with a lambda or any invocable.
+     *
+     * - Generator, `f()` returning a range of values: evaluated once, now; the
+     *   values are appended to the choices (shown in `--help`).
+     * - Predicate, `f(T) -> bool` with `T` the argument's type (`int`, `double`,
+     *   `bool` or `std::string`): evaluated at every validation; a value is
+     *   accepted if it returns true. Not shown in `--help`.
+     *
+     * Choices and predicate combine (both must accept). Give the predicate an
+     * explicitly typed parameter; generic `auto` lambdas must compile for all four types.
+     * @throws ParseError if `f` matches neither form for the argument's type.
+     */
+    template <typename F>
+        requires(!std::is_arithmetic_v<std::remove_cvref_t<F>> && std::invocable<F&>)
+    auto allow(F&& generator) -> Arg& {
+        for (auto&& val : std::invoke(generator)) {
+            choices.emplace_back(normalize_and_store(val));
+        }
+        return *this;
+    }
+
+    template <typename F>
+        requires(!std::invocable<F&> && !std::ranges::input_range<F>)
+    auto allow(F&& predicate) -> Arg& {
+        if (type == typeid(int)) {
+            set_predicate<int>(std::forward<F>(predicate));
+        } else if (type == typeid(double)) {
+            set_predicate<double>(std::forward<F>(predicate));
+        } else if (type == typeid(bool)) {
+            set_predicate<bool>(std::forward<F>(predicate));
+        } else {
+            set_predicate<std::string>(std::forward<F>(predicate));
+        }
+        return *this;
+    }
+
    private:
     friend class ArgParser;
+
+    template <typename T, typename F>
+    void set_predicate(F&& predicate) {
+        if constexpr (std::is_invocable_r_v<bool, F&, const T&>) {
+            allowPredicate = [fn = std::forward<F>(predicate)](const Value& val) mutable {
+                return static_cast<bool>(std::invoke(fn, std::get<T>(val)));
+            };
+        } else {
+            throw ParseError(std::format("allow(): callable does not match the type of --{}", name));
+        }
+    }
 
     template <typename T>
     auto normalize_and_store(T value) -> Value {
@@ -823,6 +888,9 @@ class ArgParser {
             if (std::ranges::find(arg.choices, val) == arg.choices.end()) {
                 throw ParseError(std::format("--{}: value not in allowed choices", arg.name));
             }
+        }
+        if (arg.allowPredicate && !arg.allowPredicate(val)) {
+            throw ParseError(std::format("--{}: value rejected by allow() predicate", arg.name));
         }
         if (std::holds_alternative<int>(val)) {
             int int_val = std::get<int>(val);

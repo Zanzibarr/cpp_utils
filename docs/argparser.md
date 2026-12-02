@@ -52,6 +52,17 @@ std::string opt = parser.get<"optimizer", std::string>();
 if (parser.has<"dropout">()) { ... }
 ```
 
+`allow` also takes an existing range (array, vector, span, ...), appended to the choices: `.allow(known_optimizers)`.
+
+It also takes a lambda/invocable:
+
+```cpp
+.allow([] { return load_known_optimizers(); })        // generator: range of values, evaluated once, listed in --help
+.allow([](const std::string& v) { return v.starts_with("opt_"); })  // predicate f(T)->bool, checked on every value, not in --help
+```
+
+A generator is `f()` returning a range; a predicate is `f(T)->bool` with `T` the argument type (`int`, `double`, `bool`, `std::string`). Choices and predicate combine. Use an explicitly typed parameter (`int`, `const std::string&`, ...); generic `auto` lambdas fail to compile unless valid for every value type. A callable matching neither throws `ParseError`; a rejected value throws `ParseError` ("rejected by allow() predicate").
+
 Values can be set from code, bypassing the CLI (`min`/`max`/`allow` still apply; throws `ParseError` if unregistered):
 
 ```cpp
