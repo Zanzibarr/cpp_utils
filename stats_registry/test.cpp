@@ -2296,6 +2296,15 @@ TEST_CASE("series_report_to_str measures from the series origin, over origin_ns"
     expect(reg.series_report_to_str()).to_contain("0.0ms");
 }
 
+TEST_CASE("series_report_to_str prints values at full precision, not the time column's") {
+    StatsRegistry reg;
+    reg.series_push<"sr_origin_str">(0.04);
+    reg.series_push<"sr_origin_str">(12345.678);
+    const auto str = reg.series_report_to_str();
+    expect(str).to_contain("→ 0.04");
+    expect(str).to_contain("last: 12345.7");
+}
+
 TEST_CASE("series_set_origin on a name registered as another primitive throws") {
     StatsRegistry reg;
     reg.counter_inc<"sr_origin_kind">();

@@ -63,7 +63,7 @@ It also takes a lambda/invocable:
 
 A generator is `f()` returning a range; a predicate is `f(T)->bool` with `T` the argument type (`int`, `double`, `bool`, `std::string`). Choices and predicate combine. Use an explicitly typed parameter (`int`, `const std::string&`, ...); generic `auto` lambdas fail to compile unless valid for every value type. A callable matching neither throws `ParseError`; a rejected value throws `ParseError` ("rejected by allow() predicate").
 
-Values can be set from code, bypassing the CLI (`min`/`max`/`allow` still apply; throws `ParseError` if unregistered):
+Values can be set from code, bypassing the CLI (`min`/`max`/`allow` still apply; throws `ParseError` if unregistered). Call `set` from the `parse()` callback, to normalise or validate, or after `parse()`. A `set` before `parse()` is lost: parsing resets every argument to its default or CLI/config value.
 
 ```cpp
 parser.set<"batch_size">(64);          // name known at compile time

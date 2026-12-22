@@ -161,6 +161,8 @@ STATS.print_counter_report();
 
 For high-frequency gauge/histogram recording under contention, use distinct key names per thread. Series push is always lock-free on the hot path.
 
+Counter, gauge and histogram reports are safe at any time. Timer and series reports, and their resets, are not: they read other threads' live data unsynchronised. Request them once the threads that time or push are joined or idle (see [timer](timer.md#thread-safety)).
+
 ## Performance
 
 See [BENCHMARKS.md](../stats_registry/BENCHMARKS.md) for full measurements. Reference numbers (single thread, after warm-up):

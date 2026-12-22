@@ -3,7 +3,7 @@
 /**
  * @file argparser.hxx
  * @brief CLI argument parser with fluent builder API and optional TOML config overlay.
- * @version 3.2.1
+ * @version 3.2.2
  *
  * @details
  * `ArgParser` parses `argv` into a `ParameterRegistry` (from `parameters.hxx`)
@@ -418,6 +418,10 @@ class ArgParser {
     /**
      * Manually sets a parameter value, bypassing the CLI.
      *
+     * Meant for the `parse()` callback (normalising or validating values) or after
+     * `parse()`.  Not before it: `parse()` resets every argument to its default or
+     * CLI / config value, so an earlier `set()` is lost.
+     *
      * @throws ParseError if the parameter is not registered.
      */
     template <CTString Name, typename T>
@@ -432,6 +436,7 @@ class ArgParser {
      * compile time cannot misspell it.  This one is for the callers who do not: a
      * plugin system where the name is assembled at runtime, or a binding layer.  Both
      * go through the same `validate()`, so `min`/`max`/`allow` hold either way.
+     * Same timing as the overload above: during or after `parse()`, not before.
      *
      * @throws ParseError if the parameter is not registered.
      */

@@ -143,6 +143,7 @@ TIMERS.print_stats_report();
 - **Reports** (`get_stats_report`, `print_*`): acquire the mutex, merge all thread-local data.
 - **Report formatting**: value columns are fixed-width; a value that would not fit is printed in scientific notation (e.g. `9.903e+15`) instead of running into the next column. Integer columns (`Threads`, `Calls`) widen to fit.
 - **Reset**: acquires the mutex, clears all thread-local and merged data.
+- **Constraint:** reports and `reset` read and clear other threads' live slots without synchronising with their lock-free hot path. Do not request a report or a reset while another thread is still timing: that is a data race. Report after the timing threads are joined or idle.
 
 ## Performance
 

@@ -3,7 +3,7 @@
 /**
  * @file timer.hxx
  * @brief High-resolution timer with per-name statistics accumulation.
- * @version 3.0.2
+ * @version 3.0.3
  *
  * @details
  * Core types:
@@ -151,7 +151,9 @@ inline auto fmt_cell(double val, int width, int precision = 2) -> std::string {
 
 // Column width for an integer column: at least `min_width`, grown to fit
 // `max_val` plus a 1-char separator.
-inline auto int_col_width(std::size_t max_val, int min_width) -> int { return std::max(min_width, static_cast<int>(std::to_string(max_val).size()) + 1); }
+inline auto int_col_width(std::size_t max_val, int min_width) -> int {
+    return std::max(min_width, static_cast<int>(std::to_string(max_val).size()) + 1);
+}
 
 // ── Shared Welford statistics accumulator ─────────────────────────────────────
 //
@@ -359,6 +361,12 @@ struct TimerStats : timer_detail::WelfordAccumulator {
  *   - reset<n>() is called.
  *   - A report is requested.
  *   - A thread exits (snapshots its stats into the graveyard).
+ *
+ * Reports and reset<n>() read / clear the live slots of other threads
+ * without synchronising with their (lock-free) hot path: requesting a report
+ * or a reset while another thread is still timing is a data race (torn
+ * stats, UB).  Report once the timing threads are done (joined or idle),
+ * or from the timing thread itself for its own slots.
  *
  * Per-thread storage uses a thread_local array indexed by a per-registry
  * integer ID (assigned once at construction via an atomic counter). This
@@ -674,14 +682,8 @@ class TimerRegistry {
         result.reserve(thread_graveyard_.size());
         for (const auto& row : thread_graveyard_) {
             result.push_back({
-                row.name,
-                row.tid,
-                row.call_count,
-                timer_detail::ns_to<D>(row.total),
-                timer_detail::ns_to<D>(row.mean),
-                timer_detail::ns_to<D>(row.min),
-                timer_detail::ns_to<D>(row.max),
-                timer_detail::ns_to<D>(row.stddev),
+                row.name, row.tid, row.call_count, timer_detail::ns_to<D>(row.total), timer_detail::ns_to<D>(row.mean),
+                timer_detail::ns_to<D>(row.min), timer_detail::ns_to<D>(row.max), timer_detail::ns_to<D>(row.stddev),
                 timer_detail::ns_to<D>(row.sample_stddev),
                 timer_detail::ns_to<D>(timer_detail::ns_to<D>(row.M2)),  // ns^2 -> D^2
             });
@@ -693,15 +695,8 @@ class TimerRegistry {
                 }
                 const auto& stats = local->ct_slots[i].stats;
                 result.push_back({
-                    ct_names_[i],
-                    tid,
-                    stats.count,
-                    stats.get_total<D>(),
-                    stats.get_mean<D>(),
-                    stats.get_min<D>(),
-                    stats.get_max<D>(),
-                    stats.get_stddev<D>(),
-                    stats.get_sample_stddev<D>(),
+                    ct_names_[i], tid, stats.count, stats.get_total<D>(), stats.get_mean<D>(), stats.get_min<D>(), stats.get_max<D>(),
+                    stats.get_stddev<D>(), stats.get_sample_stddev<D>(),
                     timer_detail::ns_to<D>(timer_detail::ns_to<D>(stats.M2)),  // ns^2 -> D^2
                 });
             }

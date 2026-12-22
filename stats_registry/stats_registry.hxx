@@ -3,7 +3,7 @@
 /**
  * @file stats_registry.hxx
  * @brief Counters, gauges, and histograms registry built on top of TimerRegistry.
- * @version 3.2.1
+ * @version 3.2.2
  *
  * @details
  * `StatsRegistry` extends `TimerRegistry` (from `timer.hxx`) with three
@@ -141,6 +141,9 @@ struct CtStatID {
  * Gauge hot path     : per-entry mutex (fine-grained).
  * Histogram hot path : per-entry mutex (fine-grained).
  * All report / reset paths take stats_mutex_.
+ * Timer and series reports read other threads' live data without
+ * synchronising with them: do not request one (or reset) while another
+ * thread is still timing / pushing those names (see TimerRegistry).
  */
 class StatsRegistry : public TimerRegistry {
    public:
@@ -747,14 +750,14 @@ class StatsRegistry : public TimerRegistry {
                     ost << ",  ";
                 }
                 double rel_ms = static_cast<double>(pts[k].timestamp_ns - timestamp_0) / 1e6;
-                ost << std::fixed << std::setprecision(1) << rel_ms << "ms → " << pts[k].value;
+                ost << std::fixed << std::setprecision(1) << rel_ms << "ms → " << std::defaultfloat << std::setprecision(6) << pts[k].value;
             }
             if (pts.size() > max_preview) {
                 const std::size_t remaining = pts.size() - max_preview;
                 ost << "  … (+" << remaining << " more)";
             }
             if (pts.size() > 1) {
-                ost << "  last: " << pts.back().value;
+                ost << "  last: " << std::defaultfloat << std::setprecision(6) << pts.back().value;
             }
             ost << "\n";
         }
