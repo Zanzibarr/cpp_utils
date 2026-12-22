@@ -103,10 +103,22 @@ add_int<Name>('n', "description")      // with shorthand -n
 add_double<Name>("description")        // no shorthand
 add_bool<Name>(...)
 add_string<Name>(...)
+add_choice<Name>("description", choices, default_enum)   // enum, see below
 add_arg<Name, T>(short_name, desc)     // generic; short_name 0 = none
 ```
 
 Each returns the `cli::Arg&` for further chaining: `.default_val()`, `.min()`, `.max()`, `.allow()`, `.require()`, `.positional()`. `parser_` is a protected data member for anything not covered.
+
+For an argument that selects an enum value, define one [`Choices`](argparser.md#enum-choices) table: it provides the allowed names, the default and the conversion.
+
+```cpp
+static constexpr auto MODES = cli::make_choices<Mode>({{"fast", Mode::FAST}, {"exact", Mode::EXACT}});
+
+add_choice<Params::MODE>("search mode", MODES, Mode::FAST).shorthand('m');   // while registering
+switch (arg_choice<Params::MODE>(MODES)) { ... }                             // after parsing
+```
+
+The stored value is still a `std::string` (`arg<Params::MODE, std::string>()`). Without a default, use `add_string<Name>(...).require().allow(MODES.names())`; `arg_choice` reads it the same way.
 
 ### Parameter names
 
@@ -130,6 +142,7 @@ Plain string literals (`arg<"iters", int>()`) still work.
 |----------|-------------|
 | `params()` | `const ParameterRegistry&` — read-only snapshot of the parsed values |
 | `arg<Name, T>()` | Shorthand for `params().get<Name, T>()` |
+| `arg_choice<Name>(choices)` | Enum value of an argument registered with `add_choice` |
 
 ### Validation helpers
 
@@ -179,7 +192,10 @@ Excluded names become free for the derived class to register.
 | `log_debug()`, `log_info()`, `log_warning()`, `log_success()`, `log_error()` | Stream at that level |
 | `log_fatal()` | Stream at `FATAL`; **aborts** the process once flushed |
 | `log_at(level)` | Stream at a runtime level |
-| `logger()` | `Logger&` — full control: `set_config()`, `set_min_level()`, `open_file()`, `set_colors()`, ... |
+| `open_box(title, width = 70)` | Opens a box; returns the `BoxScope` that closes it |
+| `logger()` | `Logger&` — full control: `set_config()`, `set_min_level()`, `open_file()`, `set_colors()`, ... Writes through it bypass boxes |
+
+The log helpers return a `LogStream`: a `Logger::log_stream` that frames its message while a box is open.
 
 ```cpp
 log_info() << "read " << n << " facts";
@@ -187,6 +203,22 @@ log_debug() << "x = " << x;   // formats nothing below the minimum level
 ```
 
 Below the minimum level a stream formats nothing, but its operands are still evaluated: guard expensive debug output with a level check.
+
+### Boxes
+
+`open_box(title, width)` logs a top border with the title at `INFO`. Until the returned `BoxScope` is destroyed, every line logged through `Software` is framed as `| text |`, padded to `width` characters. This includes the derived class's lines and those of `Software` itself: limit warnings, check failures, reports, `open_output()` failures. Each line of a multi-line message is framed separately. When the scope is destroyed, also by an exception such as `Stopped`, it logs the bottom border at `INFO`.
+
+```cpp
+for (int t = 1;; ++t) {
+    const auto box = open_box(std::format("Horizon T = {}", t));
+    log_info() << "solving...";   // [  INFO ] | solving...          |
+}                                  // bottom border
+```
+
+- Width counts bytes: longer lines overflow the right border, and non-ASCII or colored text misaligns it.
+- Boxes do not nest: `open_box()` throws `std::logic_error` while one is open.
+- The box is per instance, not per thread: lines from any thread are framed while it is open.
+- A message below the minimum level is still not formatted.
 
 ### Header
 
@@ -281,6 +313,7 @@ log_warning() << "stopped: " << to_string(stop_reason());
 | `should_stop()` | Any stop source fired (a few relaxed loads) |
 | `stop_reason()` | First reason raised: `StopReason::NONE`, `TIME_LIMIT`, `MEMORY_LIMIT`, `INTERRUPT`, `REQUESTED` |
 | `to_string(reason)` | Human-readable name |
+| `stop_point()` | Throws `Software::Stopped` (a `std::exception`) if `should_stop()` |
 | `request_stop()` | Stop from code (e.g. optimality proven) |
 | `handle_interrupts(hide_echo = true)` | Installs a SIGINT handler: first Ctrl+C → cooperative stop, second → immediate exit (status 130). Optionally hides the `^C` echo. Restored on destruction |
 | `interrupted()` | `true` once Ctrl+C was pressed |
@@ -288,6 +321,17 @@ log_warning() << "stopped: " << to_string(stop_reason());
 
 ```cpp
 CPXsetterminate(env, terminate_flag());   // CPLEX stops on any stop source
+```
+
+For deep phases that can be abandoned, `stop_point()` unwinds to one handler instead of threading a flag through every return. `run_guarded()` does not catch `Stopped` specially: catch it yourself, or it becomes an "unhandled exception" and `EXIT_FAILURE`. Never let it cross C code (signal handlers, solver callbacks).
+
+```cpp
+try {
+    for (const auto& item : items) { stop_point(); build(item); }
+    solve();
+} catch (const Stopped&) {
+    log_warning() << "stopped early: " << to_string(stop_reason());
+}
 ```
 
 A second Ctrl+C exits with `_Exit`: buffered output not yet flushed is lost.
@@ -337,7 +381,7 @@ Thin wrappers over the [stats_registry](stats_registry.md) primitives; `stats()`
 | Counters (atomic) | `counter_inc`, `counter_dec`, `counter_set`, `counter_get`, `counter_ref`, `counter_reset` |
 | Gauges (Welford) | `gauge_record`, `gauge_get`, `gauge_reset` |
 | Histograms | `histogram_create(low, high, buckets)`, `histogram_record`, `histogram_get`, `histogram_reset` |
-| Series | `series_create`, `series_push`, `series_get`, `series_get_rel`, `series_reset` |
+| Series | `series_create`, `series_push`, `series_get`, `series_get_rel`, `series_reset`, `series_set_origin`, `series_clear_origin` |
 
 ```cpp
 counter_inc<"nodes">();
@@ -346,6 +390,7 @@ histogram_create<"depth">(0, 100, 20);   // before recording, else [0, 1)
 histogram_record<"depth">(d);
 series_push<"incumbent">(cost);
 for (auto [t, v] : series_get_rel<"incumbent">()) { ... }   // {seconds since start, value}
+series_set_origin<"incumbent">();   // report times from now (e.g. solve start) instead of program start
 ```
 
 ### Reports
@@ -358,7 +403,7 @@ print_reports(Report::TIMERS | Report::COUNTERS);       // exactly these
 
 Reports are logged at `RAW` level, so they reach the console and the log file. Like any `RAW` message, they are filtered out at `--log_level success` and above.
 
-Series times in the report are relative to the `Software` start time (the `start` constructor argument), i.e. the same clock as `elapsed_s()`.
+Series times in the report are relative to the `Software` start time (the `start` constructor argument), i.e. the same clock as `elapsed_s()`, unless the series has its own origin (`series_set_origin<Name>()`, e.g. the start of a solve). `series_get_rel()` always uses the start time.
 
 `Report` values: `TIMERS`, `COUNTERS`, `GAUGES`, `HISTOGRAMS`, `SERIES`, `NONE`, `ALL`. `stats_requested()` is `true` when `--stats` was passed.
 

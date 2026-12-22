@@ -3,7 +3,7 @@
 /**
  * @file logger.hxx
  * @brief Thread-safe logger with synchronous and asynchronous output modes.
- * @version 3.0.0
+ * @version 3.1.0
  *
  * @details
  * `Logger` supports two operating modes selected at construction:
@@ -238,6 +238,9 @@ class Logger {
             }
             return *this;
         }
+
+        /// Whether the message passes the logger's minimum level (else `<<` formats nothing).
+        [[nodiscard]] auto active() const noexcept -> bool { return active_; }
 
         /// @warning If used with FATAL level, calls `abort()` after flushing this logger's streams.
         /// Any other open streams or RAII resources in the process will NOT be cleaned up — destructors are not run.  Use only for truly

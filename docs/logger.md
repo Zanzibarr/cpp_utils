@@ -61,6 +61,13 @@ Select a level dynamically via subscript:
 lg[LoggerLevel::INFO] << "dynamic level";
 ```
 
+`active()` tells whether a stream passes the minimum level. When it does not, `<<` formats nothing:
+
+```cpp
+auto s = lg.debug();
+if (s.active()) { s << expensive_dump(); }
+```
+
 Stream directly at `RAW` level via `operator<<` on the logger itself:
 
 ```cpp

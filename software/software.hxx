@@ -3,7 +3,7 @@
 /**
  * @file software.hxx
  * @brief Interface for a piece of software (with CLI) that needs logging/stats/book-keeping.
- * @version 0.2.0
+ * @version 0.3.0
  *
  * @details
  * `Software` is a toolkit base class: it owns an `ArgParser`, the resulting
@@ -62,14 +62,18 @@
 #include <cstdint>
 #include <cstdlib>
 #include <ctime>
+#include <exception>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <functional>
 #include <limits>
 #include <new>
+#include <optional>
 #include <random>
 #include <source_location>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -195,6 +199,14 @@ class Software {
         constexpr std::array<std::string_view, 5> NAMES{"none", "time limit", "memory limit", "interrupt", "requested"};
         return NAMES[static_cast<std::size_t>(reason)];
     }
+
+    /**
+     * Thrown by `stop_point()`.  Catch it where an early stop should unwind to;
+     * the reason is in `stop_reason()`.  Not caught specially by `run_guarded()`.
+     */
+    struct Stopped : std::exception {
+        [[nodiscard]] auto what() const noexcept -> const char* override { return "stop requested"; }
+    };
 
     /** Registers the software-specific arguments (through `add_*()` / `parser_`). */
     using RegisterCallback = std::function<void()>;
@@ -400,6 +412,18 @@ class Software {
         return add_arg<Name, std::string>(std::forward<Args>(args)...);
     }
 
+    /**
+     * Registers the string argument `--Name`, restricted to the names of `choices`
+     * and defaulting to `def`.  Read it back as an enum with `arg_choice()`.
+     *
+     * @param choices  Table built with `cli::make_choices()`.
+     * @throws std::logic_error if `def` is not in `choices`.
+     */
+    template <CTString Name, typename E, std::size_t N>
+    auto add_choice(std::string_view desc, const cli::Choices<E, N>& choices, E def) -> cli::Arg& {
+        return add_string<Name>(desc).default_val(choices.name(def)).allow(choices.names());
+    }
+
     /** Parsed parameters (empty before `parse()`); read-only snapshot of the parser's result. */
     [[nodiscard]] auto params() const -> const ParameterRegistry& { return params_; }
 
@@ -407,6 +431,12 @@ class Software {
     template <CTString Name, typename T>
     [[nodiscard]] auto arg() const -> decltype(auto) {
         return params_.get<Name, T>();
+    }
+
+    /** Enum value of an argument registered with `add_choice()`; pass the same `choices`. */
+    template <CTString Name, typename E, std::size_t N>
+    [[nodiscard]] auto arg_choice(const cli::Choices<E, N>& choices) const -> E {
+        return choices.parse(arg<Name, std::string>());
     }
 
     /**
@@ -487,20 +517,114 @@ class Software {
     //
     // Each helper returns a stream at that level.  Below the logger's minimum
     // level the stream is inactive and `<<` formats nothing — but the operands
-    // themselves are still evaluated.
+    // themselves are still evaluated.  While a box is open (`open_box()`), each
+    // line of a message is framed as "| text |".
 
-    /** Full control over the logger (`set_config()`, `set_min_level()`, `open_file()`, ...). */
+    /**
+     * A `Logger::log_stream` that frames its message while a box is open.
+     * Buffers only then (and only if the level passes); otherwise `<<` goes straight to the logger.
+     */
+    class LogStream {
+       public:
+        LogStream(Logger::log_stream inner, int box_width) : inner_(std::move(inner)) {
+            if (box_width > 0 && inner_.active()) {
+                width_ = box_width;
+                buf_.emplace();
+            }
+        }
+        LogStream(const LogStream&) = delete;
+        auto operator=(const LogStream&) -> LogStream& = delete;
+        LogStream(LogStream&&) = delete;
+        auto operator=(LogStream&&) -> LogStream& = delete;
+
+        template <typename T>
+        auto operator<<(const T& val) -> LogStream& {
+            if (buf_) {
+                *buf_ << val;
+            } else {
+                inner_ << val;
+            }
+            return *this;
+        }
+
+        ~LogStream() {
+            if (buf_) {
+                inner_ << frame(buf_->view(), width_);  // inner_ flushes (and, if FATAL, aborts) after this body
+            }
+        }
+
+       private:
+        static auto frame(std::string_view text, int width) -> std::string {
+            std::string out;
+            for (std::size_t pos = 0;;) {
+                const auto end = text.find('\n', pos);
+                out += std::format("| {:<{}} |", text.substr(pos, end - pos), width);
+                if (end == std::string_view::npos) {
+                    return out;
+                }
+                out += '\n';
+                pos = end + 1;
+            }
+        }
+
+        Logger::log_stream inner_;
+        std::optional<std::ostringstream> buf_;
+        int width_ = 0;
+    };
+
+    /** Closes its box when destroyed, also on an exception (e.g. `Stopped`).  See `open_box()`. */
+    class BoxScope {
+       public:
+        BoxScope(const BoxScope&) = delete;
+        auto operator=(const BoxScope&) -> BoxScope& = delete;
+        BoxScope(BoxScope&&) = delete;
+        auto operator=(BoxScope&&) -> BoxScope& = delete;
+        ~BoxScope() {
+            sw_.box_width_.store(0, std::memory_order_relaxed);
+            sw_.logger_.info() << std::format("+{}+", std::string(width_ + 2, '-'));
+        }
+
+       private:
+        friend class Software;
+        BoxScope(Software& sw, std::string_view title, int width) : sw_(sw), width_(width) {
+            const std::string t = title.empty() ? std::string{} : std::format(" {} ", title);
+            const int dashes = std::max(width + 2 - static_cast<int>(t.size()), 0);
+            sw_.logger_.info() << std::format("+{}{}{}+", std::string(dashes / 2, '-'), t, std::string(dashes - (dashes / 2), '-'));
+            sw_.box_width_.store(width, std::memory_order_relaxed);
+        }
+        Software& sw_;
+        int width_;
+    };
+
+    static constexpr int DEFAULT_BOX_WIDTH = 70;
+
+    /**
+     * Opens a box: logs a top border with `title` (INFO) and, until the returned scope is destroyed,
+     * frames every line logged through this class — by the derived class or by `Software` itself (limit
+     * warnings, check failures, reports) — as "| text |", padded to `width` characters.  The scope's
+     * destructor logs the bottom border (INFO).  Longer lines overflow the right border; width counts
+     * bytes, so non-ASCII text misaligns it.
+     * @throws std::logic_error if a box is already open (no nesting).
+     */
+    [[nodiscard]] auto open_box(std::string_view title, int width = DEFAULT_BOX_WIDTH) -> BoxScope {
+        if (box_width_.load(std::memory_order_relaxed) > 0) {
+            throw std::logic_error("Software::open_box(): a box is already open");
+        }
+        return {*this, title, std::max(width, 1)};
+    }
+
+    /** Full control over the logger (`set_config()`, `set_min_level()`, `open_file()`, ...); it bypasses boxes. */
     [[nodiscard]] auto logger() -> Logger& { return logger_; }
 
-    [[nodiscard]] auto log() -> Logger::log_stream { return logger_.log(); }  ///< RAW level
-    [[nodiscard]] auto log_debug() -> Logger::log_stream { return logger_.debug(); }
-    [[nodiscard]] auto log_info() -> Logger::log_stream { return logger_.info(); }
-    [[nodiscard]] auto log_warning() -> Logger::log_stream { return logger_.warning(); }
-    [[nodiscard]] auto log_success() -> Logger::log_stream { return logger_.success(); }
-    [[nodiscard]] auto log_error() -> Logger::log_stream { return logger_.error(); }
+    [[nodiscard]] auto log() -> LogStream { return log_at(LoggerLevel::RAW); }  ///< RAW level
+    [[nodiscard]] auto log_debug() -> LogStream { return log_at(LoggerLevel::DEBUG); }
+    [[nodiscard]] auto log_info() -> LogStream { return log_at(LoggerLevel::INFO); }
+    [[nodiscard]] auto log_warning() -> LogStream { return log_at(LoggerLevel::WARNING); }
+    [[nodiscard]] auto log_success() -> LogStream { return log_at(LoggerLevel::SUCCESS); }
+    [[nodiscard]] auto log_error() -> LogStream { return log_at(LoggerLevel::ERROR); }
     /// @warning Aborts the process once the message is flushed.
-    [[nodiscard]] auto log_fatal() -> Logger::log_stream { return logger_.fatal(); }
-    [[nodiscard]] auto log_at(LoggerLevel lvl) -> Logger::log_stream { return logger_[lvl]; }
+    [[nodiscard]] auto log_fatal() -> LogStream { return log_at(LoggerLevel::FATAL); }
+    [[nodiscard]] auto log_at(LoggerLevel lvl) -> LogStream { return {logger_[lvl], box_width_.load(std::memory_order_relaxed)}; }
 
     /** Version string shown in the header. */
     void set_version(std::string version) { version_ = std::move(version); }
@@ -532,7 +656,7 @@ class Software {
     /** Logs a FATAL "check failed" with the caller's location (and aborts) unless `condition` holds. */
     void check(bool condition, std::string_view message, std::source_location loc = std::source_location::current()) {
         if (!condition) [[unlikely]] {
-            logger_.fatal() << std::format("check failed in {} ({}:{}): {}", loc.function_name(), loc.file_name(), loc.line(), message);
+            log_fatal() << std::format("check failed in {} ({}:{}): {}", loc.function_name(), loc.file_name(), loc.line(), message);
         }
     }
 
@@ -575,7 +699,7 @@ class Software {
         const auto on_expire = [this] {
             global_limits::time_flag.store(true, std::memory_order_release);
             raise_stop(StopReason::TIME_LIMIT);
-            logger_.warning() << "time limit reached (" << time_limit_s() << " s)";
+            log_warning() << "time limit reached (" << time_limit_s() << " s)";
         };
         if (const auto remaining = time_end_ - Clock::now(); remaining > Clock::duration::zero()) {
             global_limits::global_time_limiter.set(remaining, on_expire);
@@ -638,7 +762,7 @@ class Software {
         owns_memory_limit_ = true;
         ::utilz::set_memory_limit(limit_mb, [this] {
             raise_stop(StopReason::MEMORY_LIMIT);
-            logger_.warning() << "memory limit reached (" << memory_limit_mb_ << " MB)";
+            log_warning() << "memory limit reached (" << memory_limit_mb_ << " MB)";
         });
     }
 
@@ -696,6 +820,17 @@ class Software {
     /** Any stop source fired: time or memory limit, interrupt, `request_stop()`.  A few relaxed loads. */
     [[nodiscard]] static auto should_stop() -> bool {
         return stop_reason_.load(std::memory_order_relaxed) != StopReason::NONE || time_up() || memory_up();
+    }
+
+    /**
+     * Throws `Stopped` if `should_stop()`: a check point for long phases that can
+     * be abandoned (model building, preprocessing).  Never call it from code that
+     * cannot propagate exceptions (signal handlers, C callbacks).
+     */
+    static void stop_point() {
+        if (should_stop()) [[unlikely]] {
+            throw Stopped{};
+        }
     }
 
     /**
@@ -885,6 +1020,15 @@ class Software {
     void series_reset() {
         stats_.series_reset<Name>();
     }
+    /** Time origin of `Name` in reports (default now), e.g. the start of a solve; see `StatsRegistry::series_set_origin()`. */
+    template <CTString Name>
+    void series_set_origin(Clock::time_point origin = Clock::now()) {
+        stats_.series_set_origin<Name>(origin);
+    }
+    template <CTString Name>
+    void series_clear_origin() {
+        stats_.series_clear_origin<Name>();
+    }
 
    public:
     // ── reports ────────────────────────────────────────────────────────
@@ -946,7 +1090,7 @@ class Software {
             text.pop_back();
         }
         if (!text.empty()) {
-            logger_.log() << text;
+            log() << text;
         }
     }
 
@@ -958,7 +1102,15 @@ class Software {
     cli::ArgParser parser_;  ///< Owned parser; register through `add_*()`, read through `arg()` / `params()`.
 
    private:
-    static constexpr std::array<std::string_view, 7> LEVEL_NAMES{"debug", "info", "warning", "raw", "success", "error", "fatal"};
+    static constexpr auto LEVELS = cli::make_choices<LoggerLevel>({
+        {"debug", LoggerLevel::DEBUG},
+        {"info", LoggerLevel::INFO},
+        {"warning", LoggerLevel::WARNING},
+        {"raw", LoggerLevel::RAW},
+        {"success", LoggerLevel::SUCCESS},
+        {"error", LoggerLevel::ERROR},
+        {"fatal", LoggerLevel::FATAL},
+    });
     static constexpr int SIGINT_EXIT_STATUS = 130;
     static constexpr std::size_t DEFAULT_SERIES_PREVIEW = 10;
 
@@ -980,9 +1132,7 @@ class Software {
     void add_common_args() {
         const auto& def = common_defaults_;
         if (has_common_arg(CommonArg::LOG_LEVEL)) {
-            add_string<Params::LOG_LEVEL>("minimum log level")
-                .default_val(std::string{LEVEL_NAMES[static_cast<std::size_t>(default_level_)]})
-                .allow({"debug", "info", "warning", "raw", "success", "error", "fatal"});
+            add_choice<Params::LOG_LEVEL>("minimum log level", LEVELS, default_level_);
         }
         if (has_common_arg(CommonArg::LOG_FILE)) {
             add_string<Params::LOG_FILE>("also log to this file (empty = none)").default_val(def.log_file);
@@ -1035,7 +1185,7 @@ class Software {
             }
         }
         if (has_common_arg(CommonArg::LOG_LEVEL)) {
-            logger_.set_min_level(parse_level(arg<Params::LOG_LEVEL, std::string>()));
+            logger_.set_min_level(arg_choice<Params::LOG_LEVEL>(LEVELS));
         }
         if (has_common_arg(CommonArg::QUIET) && arg<Params::QUIET, bool>()) {
             logger_.set_stdout(false);
@@ -1072,11 +1222,11 @@ class Software {
     auto open_stream(const std::string& path, std::ios::openmode mode, std::string_view purpose) -> Stream {
         std::error_code err;
         if (std::filesystem::is_directory(path, err)) {
-            logger_.fatal() << "unable to open '" << path << "' for " << purpose << ": it is a directory";
+            log_fatal() << "unable to open '" << path << "' for " << purpose << ": it is a directory";
         }
         Stream stream(path, mode);
         if (!stream.is_open() || !stream.good()) {
-            logger_.fatal() << "unable to open '" << path << "' for " << purpose;
+            log_fatal() << "unable to open '" << path << "' for " << purpose;
         }
         return stream;
     }
@@ -1126,15 +1276,6 @@ class Software {
 #ifndef NDEBUG
         logger_.warning("debug build: debug_check() is enabled");
 #endif
-    }
-
-    static auto parse_level(std::string_view lvl) -> LoggerLevel {
-        for (std::size_t i = 0; i < LEVEL_NAMES.size(); ++i) {
-            if (LEVEL_NAMES[i] == lvl) {
-                return static_cast<LoggerLevel>(i);
-            }
-        }
-        return LoggerLevel::INFO;
     }
 
     // ── stop internals (async-signal-safe: lock-free atomics only) ─────
@@ -1209,6 +1350,7 @@ class Software {
     CommonDefaults common_defaults_;
     LoggerLevel default_level_;
     Logger logger_;
+    std::atomic<int> box_width_{0};  ///< inner width of the open box, 0 = none (see `open_box()`)
     StatsRegistry stats_;
     std::vector<std::string> header_lines_;
     std::vector<std::string> parse_warnings_;

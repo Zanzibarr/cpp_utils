@@ -85,7 +85,7 @@ class ToySolver : public Software {
         add_double<Params::STEP>('s', "initial hill-climbing step").default_val(0.5).min(1e-9);
         add_double<Params::TARGET>('t', "stop once f <= target").default_val(1e-3).min(0.0);
         add_double<Params::SAMPLE_S>("seconds of pure random sampling before climbing").default_val(0.5).min(0.0);
-        add_string<Params::INIT>("climb start: uniform (random) | ones (all-ones point)").default_val("uniform").allow({"uniform", "ones"});
+        add_choice<Params::INIT>("climb start: uniform (random) | ones (all-ones point)", INITS, Init::UNIFORM);
     }
 
     // Cross-argument checks; throw cli::ParseError to reject the command line
@@ -103,6 +103,7 @@ class ToySolver : public Software {
     // ─── 5. phase 1: random sampling, bounded by its own deadline ────────────
     void sampling_phase() {
         auto t = scoped_timer<"sampling">();
+        const auto box = open_box("Sampling");  // frames this phase's log lines until the scope ends
         const auto phase = deadline(std::chrono::duration<double>(arg<Params::SAMPLE_S, double>()));  // capped at the time limit
         log_info() << "sampling for " << std::format("{:.2f}", phase.remaining_s()) << " s";
 
@@ -134,7 +135,7 @@ class ToySolver : public Software {
 
         while (!should_stop()) {
             counter_inc<"restarts">();
-            if (arg<Params::INIT, std::string>() == "ones") {
+            if (arg_choice<Params::INIT>(INITS) == Init::ONES) {
                 std::fill(x.begin(), x.end(), 1.0);
             } else {
                 random_point(x);
@@ -168,6 +169,9 @@ class ToySolver : public Software {
 
     // ─── helpers ─────────────────────────────────────────────────────────────
     static constexpr double BOUND = 5.12;
+
+    enum class Init { UNIFORM, ONES };
+    static constexpr auto INITS = cli::make_choices<Init>({{"uniform", Init::UNIFORM}, {"ones", Init::ONES}});
 
     void random_point(std::vector<double>& x) {
         std::uniform_real_distribution<double> d(-BOUND, BOUND);
