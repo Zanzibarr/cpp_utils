@@ -2256,6 +2256,44 @@ TEST_CASE("series_report_to_str does not crash with populated series") {
     expect_no_throw(reg.print_series_report());
 }
 
+TEST_CASE("series origin is nullopt unless set") {
+    StatsRegistry reg;
+    reg.series_push<"sr_origin_unset">(1.0);
+    expect(reg.series_origin<"sr_origin_unset">().has_value()).to_be_false();
+    expect(find_series(reg.get_series_report(), "sr_origin_unset").origin_ns.has_value()).to_be_false();
+}
+
+TEST_CASE("series_set_origin is reported, kept across reset, removed by clear") {
+    StatsRegistry reg;
+    const auto origin = std::chrono::steady_clock::time_point(std::chrono::nanoseconds(123456789));
+    reg.series_set_origin<"sr_origin">(origin);  // before the first push
+    reg.series_push<"sr_origin">(1.0);
+    expect(reg.series_origin<"sr_origin">().value()).to_equal(static_cast<int64_t>(123456789));
+    expect(find_series(reg.get_series_report(), "sr_origin").origin_ns.value()).to_equal(static_cast<int64_t>(123456789));
+    reg.series_reset<"sr_origin">();
+    reg.series_push<"sr_origin">(2.0);
+    expect(find_series(reg.get_series_report(), "sr_origin").origin_ns.value()).to_equal(static_cast<int64_t>(123456789));
+    reg.series_clear_origin<"sr_origin">();
+    expect(reg.series_origin<"sr_origin">().has_value()).to_be_false();
+}
+
+TEST_CASE("series_report_to_str measures from the series origin, over origin_ns") {
+    StatsRegistry reg;
+    reg.series_push<"sr_origin_str">(1.0);
+    const int64_t t0 = reg.series_get<"sr_origin_str">().front().timestamp_ns;
+    reg.series_set_origin<"sr_origin_str">(std::chrono::steady_clock::time_point(std::chrono::nanoseconds(t0 - 2'000'000'000)));
+    expect(reg.series_report_to_str()).to_contain("2000.0ms");
+    expect(reg.series_report_to_str(10, t0)).to_contain("2000.0ms");  // per-series origin wins
+    reg.series_clear_origin<"sr_origin_str">();
+    expect(reg.series_report_to_str()).to_contain("0.0ms");
+}
+
+TEST_CASE("series_set_origin on a name registered as another primitive throws") {
+    StatsRegistry reg;
+    reg.counter_inc<"sr_origin_kind">();
+    expect_throws(std::logic_error, reg.series_set_origin<"sr_origin_kind">());
+}
+
 TEST_CASE("series_report_to_str is empty when no series registered") {
     StatsRegistry reg;
     expect(reg.series_report_to_str().empty()).to_be_true();

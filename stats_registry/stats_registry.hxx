@@ -3,7 +3,7 @@
 /**
  * @file stats_registry.hxx
  * @brief Counters, gauges, and histograms registry built on top of TimerRegistry.
- * @version 3.1.1
+ * @version 3.2.0
  *
  * @details
  * `StatsRegistry` extends `TimerRegistry` (from `timer.hxx`) with three
@@ -18,6 +18,10 @@
  *   - **Histograms** — `histogram_record<Name>(v)` slots a `double` into one
  *     of up to 16 user-defined bins; bins are specified as upper-bound edges
  *     via `set_histogram_bounds<Name>()`.
+ *   - **Series** — `series_push<Name>(v)` appends a `(steady_clock ns, double)`
+ *     point to a thread-local buffer (lock-free after the first push); points
+ *     are merged and sorted on read.  `series_set_origin<Name>()` fixes the
+ *     time origin reports measure that series from (e.g. the start of a solve).
  *
  * Reports (`get_report()` / `print_report()`) return a `StatsReport` that
  * bundles all four metric types in insertion order.
@@ -36,7 +40,9 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -71,7 +77,7 @@ struct Histogram {
     std::size_t overflow = 0;
     std::size_t total = 0;
 
-    explicit Histogram(double low, double high, std::size_t n_buckets) : low(low), high(high), buckets(n_buckets, 0) {}
+    explicit Histogram(double low_, double high_, std::size_t n_buckets) : low(low_), high(high_), buckets(n_buckets, 0) {}
 
     void record(double val) {
         ++total;
@@ -375,7 +381,7 @@ class StatsRegistry : public TimerRegistry {
         ost << std::left << std::setw(static_cast<int>(name_width)) << "Gauge" << std::right << std::setw(tag_width) << "Samples"
             << std::setw(VAL_WIDTH) << "Total" << std::setw(VAL_WIDTH) << "Mean" << std::setw(VAL_WIDTH) << "Min" << std::setw(VAL_WIDTH) << "Max"
             << std::setw(VAL_WIDTH) << "Stddev" << "\n"
-            << std::string(name_width + tag_width + (VAL_WIDTH * NUM_VALUE_COLUMNS), '-') << "\n";
+            << std::string(name_width + tag_width + static_cast<std::size_t>(VAL_WIDTH * NUM_VALUE_COLUMNS), '-') << "\n";
         for (const auto& row : rows) {
             ost << std::left << std::setw(static_cast<int>(name_width)) << row.name << std::right << std::setw(tag_width) << row.count
                 << std::setw(VAL_WIDTH) << timer_detail::fmt_cell(row.total, VAL_WIDTH, 4) << std::setw(VAL_WIDTH)
@@ -639,6 +645,36 @@ class StatsRegistry : public TimerRegistry {
     }
 
     /**
+     * Sets the time origin of series Name: reports (SeriesRow::origin_ns,
+     * series_report_to_str()) measure its points from @p origin.  Stored
+     * timestamps are unchanged.  Kept across series_reset<Name>(); a later call
+     * replaces it.  May be called before the first push.
+     */
+    template <CTString Name>
+    void series_set_origin(std::chrono::steady_clock::time_point origin = std::chrono::steady_clock::now()) {
+        ct_ensure_series_name<Name>();
+        const std::size_t idx = ct_stat_id<Name>();
+        std::lock_guard lock(stats_mutex_);
+        ct_series_entries_[idx].origin_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(origin.time_since_epoch()).count();
+    }
+
+    /** Removes the origin set by series_set_origin<Name>(). */
+    template <CTString Name>
+    void series_clear_origin() {
+        const std::size_t idx = ct_stat_id<Name>();
+        std::lock_guard lock(stats_mutex_);
+        ct_series_entries_[idx].origin_ns.reset();
+    }
+
+    /** Origin of series Name (steady_clock ns since epoch), or nullopt if none was set. */
+    template <CTString Name>
+    [[nodiscard]] auto series_origin() const -> std::optional<int64_t> {
+        const std::size_t idx = ct_stat_id<Name>();
+        std::lock_guard lock(stats_mutex_);
+        return ct_series_entries_[idx].origin_ns;
+    }
+
+    /**
      * Returns a sorted (by timestamp) copy of all points pushed to series Name
      * across all threads (including threads that have since exited).
      * Do not call concurrently with series_push<Name>().
@@ -662,6 +698,7 @@ class StatsRegistry : public TimerRegistry {
     struct SeriesRow {
         std::string name;
         std::vector<stats_detail::SeriesPoint> points;  ///< sorted by timestamp_ns
+        std::optional<int64_t> origin_ns;               ///< set by series_set_origin<Name>() (steady_clock ns), else nullopt
     };
 
     /**
@@ -685,7 +722,7 @@ class StatsRegistry : public TimerRegistry {
             std::ranges::sort(merged, [](const stats_detail::SeriesPoint& point_a, const stats_detail::SeriesPoint& point_b) {
                 return point_a.timestamp_ns < point_b.timestamp_ns;
             });
-            result.push_back({ct_stat_names_[i], std::move(merged)});
+            result.push_back({ct_stat_names_[i], std::move(merged), ct_series_entries_[i].origin_ns});
         }
         return result;
     }
@@ -693,7 +730,8 @@ class StatsRegistry : public TimerRegistry {
     /**
      * @param max_preview Points shown per series.
      * @param origin_ns   Time origin (steady_clock ns) the shown times are relative to;
-     *                    default (`nullopt`): each series' own first point.
+     *                    default (`nullopt`): each series' own first point.  A series
+     *                    with its own origin (series_set_origin<Name>()) uses that instead.
      */
     [[nodiscard]] auto series_report_to_str(std::size_t max_preview = std::numeric_limits<size_t>::max(),
                                             std::optional<int64_t> origin_ns = std::nullopt) const -> std::string {
@@ -704,7 +742,7 @@ class StatsRegistry : public TimerRegistry {
         }
         for (const auto& row : rows) {
             const auto& pts = row.points;
-            const int64_t timestamp_0 = origin_ns.value_or(pts.front().timestamp_ns);
+            const int64_t timestamp_0 = row.origin_ns.value_or(origin_ns.value_or(pts.front().timestamp_ns));
             ost << "── Series: " << row.name << "  [n=" << pts.size() << "] ──\n  ";
             std::size_t shown = std::min(pts.size(), max_preview);
             for (std::size_t k = 0; k < shown; ++k) {
@@ -780,10 +818,14 @@ class StatsRegistry : public TimerRegistry {
     // the release store below publishes the name/kind written under the lock.
     template <CTString Name, stats_detail::SlotKind Kind>
     void ct_ensure_name(std::atomic<bool>& active_flag) {
-        if (active_flag.load(std::memory_order_acquire)) return;
+        if (active_flag.load(std::memory_order_acquire)) {
+            return;
+        }
         const std::size_t idx = ct_stat_id<Name>();
         std::lock_guard lock(stats_mutex_);
-        if (active_flag.load(std::memory_order_relaxed)) return;
+        if (active_flag.load(std::memory_order_relaxed)) {
+            return;
+        }
         if (!ct_stat_names_[idx].empty() && ct_stat_names_[idx] != Name.view()) {
             throw std::logic_error(std::string("StatsRegistry: FNV-1a hash collision between '") + ct_stat_names_[idx] + "' and '" +
                                    std::string(Name.view()) + "'");
@@ -862,6 +904,8 @@ class StatsRegistry : public TimerRegistry {
         // Per-(thread, series) pre-reserved capacity. Set via series_create<Name>().
         // Applied in series_register_thread() so every thread that joins later also benefits.
         std::size_t capacity{DEFAULT_SERIES_CAPACITY};
+        // Report time origin (steady_clock ns), set via series_set_origin<Name>(). Protected by stats_mutex_.
+        std::optional<int64_t> origin_ns;
     };
 
     std::array<CtSeriesEntry, MAX_CT_STATS> ct_series_entries_;

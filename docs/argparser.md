@@ -78,6 +78,26 @@ Values can also be read through the underlying registry:
 ParameterRegistry& params = parser.parameters();
 ```
 
+## Enum choices
+
+`Choices` maps CLI names to enum values, so the allowed names and the string → enum conversion come from one table:
+
+```cpp
+enum class Mode { FAST, EXACT };
+static constexpr auto MODES = cli::make_choices<Mode>({{"fast", Mode::FAST}, {"exact", Mode::EXACT}});
+
+parser.add<"mode", std::string>().default_val(MODES.name(Mode::FAST)).allow(MODES.names());
+Mode mode = MODES.parse(parser.get<"mode", std::string>());
+```
+
+| Member | Description |
+|--------|-------------|
+| `names()` | Names in declaration order, for `allow()` |
+| `parse(name)` | Name → value; throws `ParseError` if unknown |
+| `name(value)` | Value → name; throws `std::logic_error` if not in the table (compile error in constant expressions) |
+
+Empty names and duplicate names or values are compile errors. An enum value missing from the table is not detected: it is just not selectable. The argument itself stays a `std::string`.
+
 ## TOML Config Overlay
 
 Pass `--config path.toml` on the command line to load a config file. The built-in TOML parser handles flat `key = value` pairs; `[table]` headers are ignored.

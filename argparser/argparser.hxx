@@ -3,7 +3,7 @@
 /**
  * @file argparser.hxx
  * @brief CLI argument parser with fluent builder API and optional TOML config overlay.
- * @version 3.1.0
+ * @version 3.2.0
  *
  * @details
  * `ArgParser` parses `argv` into a `ParameterRegistry` (from `parameters.hxx`)
@@ -22,6 +22,8 @@
  *   - TOML config file overlay: `--config path.toml` loads a TOML file
  *     (built-in minimal parser, no external dependencies) and merges its
  *     values before CLI flags, so CLI always wins.
+ *   - `Choices` tables mapping CLI names to enum values, so the `allow()` list
+ *     and the string -> enum conversion cannot drift apart.
  *   - `auto_params` struct generation via `ARGPARSER_STRUCT` macro for
  *     zero-overhead struct-style access.
  *
@@ -34,8 +36,10 @@
  */
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <concepts>
+#include <cstddef>
 #include <cstdlib>
 #include <deque>
 #include <format>
@@ -48,6 +52,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <typeindex>
 #include <unordered_map>
@@ -68,6 +73,75 @@ struct ParseError : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+// ── Enum choices ───────────────────────────────────────────────────────────
+
+/** One entry of a `Choices` table: the CLI name of an enum value. */
+template <typename E>
+struct ChoiceEntry {
+    std::string_view name;
+    E value;
+};
+
+/**
+ * Table mapping CLI names to the values of `E`, built with `make_choices()`.
+ * Single source for the allowed names, the string -> enum conversion and its inverse.
+ *
+ * @code
+ *   static constexpr auto MODES = cli::make_choices<Mode>({{"fast", Mode::FAST}, {"exact", Mode::EXACT}});
+ *   parser.add<"mode", std::string>().default_val(MODES.name(Mode::FAST)).allow(MODES.names());
+ *   Mode mode = MODES.parse(parser.get<"mode", std::string>());
+ * @endcode
+ *
+ * An enum value missing from the table is not detected: it is just not selectable.
+ */
+template <typename E, std::size_t N>
+struct Choices {
+    std::array<ChoiceEntry<E>, N> entries;
+
+    /** Names in declaration order, for `Arg::allow()`. */
+    [[nodiscard]] constexpr auto names() const -> std::array<std::string_view, N> {
+        std::array<std::string_view, N> out{};
+        std::ranges::transform(entries, out.begin(), &ChoiceEntry<E>::name);
+        return out;
+    }
+
+    /** Value called `name`. @throws ParseError if there is none. */
+    [[nodiscard]] constexpr auto parse(std::string_view name) const -> E {
+        for (const auto& entry : entries) {
+            if (entry.name == name) {
+                return entry.value;
+            }
+        }
+        throw ParseError(std::format("'{}' is not a valid choice", name));
+    }
+
+    /** Name of `value`. @throws std::logic_error if it is not in the table (compile error in constant expressions). */
+    [[nodiscard]] constexpr auto name(E value) const -> std::string_view {
+        for (const auto& entry : entries) {
+            if (entry.value == value) {
+                return entry.name;
+            }
+        }
+        throw std::logic_error("Choices::name(): value not in the table");
+    }
+};
+
+/** Builds a `Choices` table; empty names and duplicate names or values are compile errors. */
+template <typename E, std::size_t N>
+[[nodiscard]] consteval auto make_choices(const ChoiceEntry<E> (&list)[N]) -> Choices<E, N> {
+    for (std::size_t i = 0; i < N; ++i) {
+        if (list[i].name.empty()) {
+            throw std::logic_error("make_choices(): empty name");
+        }
+        for (std::size_t j = 0; j < i; ++j) {
+            if (list[i].name == list[j].name || list[i].value == list[j].value) {
+                throw std::logic_error("make_choices(): duplicate name or value");
+            }
+        }
+    }
+    return {std::to_array(list)};
+}
+
 // ── Argument descriptor ────────────────────────────────────────────────────
 
 /**
@@ -77,16 +151,16 @@ struct ParseError : std::runtime_error {
 struct Arg {
     std::string name;    // long name, e.g. "verbose"
     char shortName = 0;  // short name, e.g. 'v'  (0 = none)
-    std::string help;    // description shown in --help
+    std::string help{};  // description shown in --help
     bool required = false;
 
     std::type_index type{typeid(void)};
 
-    std::optional<Value> defaultValue;
-    std::optional<Value> minValue;                     // inclusive, for int/double
-    std::optional<Value> maxValue;                     // inclusive, for int/double
-    std::vector<Value> choices;                        // allowed values (any type)
-    std::function<bool(const Value&)> allowPredicate;  // optional programmatic allow-check
+    std::optional<Value> defaultValue{};
+    std::optional<Value> minValue{};                     // inclusive, for int/double
+    std::optional<Value> maxValue{};                     // inclusive, for int/double
+    std::vector<Value> choices{};                        // allowed values (any type)
+    std::function<bool(const Value&)> allowPredicate{};  // optional programmatic allow-check
 
     std::function<void(const Value&)> setter;  // populates the ParameterRegistry on parse()
 

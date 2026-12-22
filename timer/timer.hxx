@@ -3,7 +3,7 @@
 /**
  * @file timer.hxx
  * @brief High-resolution timer with per-name statistics accumulation.
- * @version 3.0.1
+ * @version 3.0.2
  *
  * @details
  * Core types:
@@ -123,7 +123,7 @@ inline auto pick_unit(double min_ns) -> UnitSpec {
 }
 
 template <typename Row>
-auto col_min(const std::vector<Row>& rows, std::function<double(const Row&)> func) -> double {
+auto col_min(const std::vector<Row>& rows, const std::function<double(const Row&)>& func) -> double {
     double best = std::numeric_limits<double>::max();
     for (const auto& row : rows) {
         double val = func(row);
@@ -671,6 +671,7 @@ class TimerRegistry {
     [[nodiscard]] auto get_thread_report() const -> std::vector<ThreadStatsRow> {
         std::vector<ThreadStatsRow> result;
         std::lock_guard lock(mutex_);
+        result.reserve(thread_graveyard_.size());
         for (const auto& row : thread_graveyard_) {
             result.push_back({
                 row.name,
@@ -682,6 +683,7 @@ class TimerRegistry {
                 timer_detail::ns_to<D>(row.max),
                 timer_detail::ns_to<D>(row.stddev),
                 timer_detail::ns_to<D>(row.sample_stddev),
+                timer_detail::ns_to<D>(timer_detail::ns_to<D>(row.M2)),  // ns^2 -> D^2
             });
         }
         for (const auto& [tid, local] : live_threads_) {
@@ -700,6 +702,7 @@ class TimerRegistry {
                     stats.get_max<D>(),
                     stats.get_stddev<D>(),
                     stats.get_sample_stddev<D>(),
+                    timer_detail::ns_to<D>(timer_detail::ns_to<D>(stats.M2)),  // ns^2 -> D^2
                 });
             }
         }

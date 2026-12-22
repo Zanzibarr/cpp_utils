@@ -821,3 +821,55 @@ TEST_CASE("default outside min/max throws on parse") {
     Args args{"prog"};
     expect_throws(cli::ParseError, parser.parse(args.argc(), args.argv()));
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Choices
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST_SUITE("choices")
+
+enum class ChMode { FAST, EXACT, NONE };
+
+// declaration order differs from the enum's on purpose
+static constexpr auto CH_MODES = cli::make_choices<ChMode>({{"none", ChMode::NONE}, {"fast", ChMode::FAST}, {"exact", ChMode::EXACT}});
+
+static_assert(CH_MODES.name(ChMode::FAST) == "fast");
+static_assert(CH_MODES.parse("exact") == ChMode::EXACT);
+
+TEST_CASE("choices names() keeps declaration order") {
+    const auto names = CH_MODES.names();
+    expect(names.size()).to_equal(std::size_t{3});
+    expect(names[0] == "none" && names[1] == "fast" && names[2] == "exact").to_be_true();
+}
+
+TEST_CASE("choices parse() and name() round-trip") {
+    for (const auto& entry : CH_MODES.entries) {
+        expect(CH_MODES.parse(entry.name) == entry.value).to_be_true();
+        expect(CH_MODES.name(entry.value) == entry.name).to_be_true();
+    }
+}
+
+TEST_CASE("choices parse() and name() throw on unknown input") {
+    expect_throws(cli::ParseError, (void)CH_MODES.parse("bogus"));
+    expect_throws(cli::ParseError, (void)CH_MODES.parse(""));
+    expect_throws(std::logic_error, (void)CH_MODES.name(static_cast<ChMode>(42)));
+}
+
+TEST_CASE("choices drive default_val, allow and conversion") {
+    cli::ArgParser parser("prog");
+    parser.add<"ap_ch_mode", std::string>().default_val(CH_MODES.name(ChMode::FAST)).allow(CH_MODES.names());
+    Args def{"prog"};
+    parser.parse(def.argc(), def.argv());
+    expect(CH_MODES.parse(parser.get<"ap_ch_mode", std::string>()) == ChMode::FAST).to_be_true();
+
+    Args args{"prog", "--ap_ch_mode", "exact"};
+    parser.parse(args.argc(), args.argv());
+    expect(CH_MODES.parse(parser.get<"ap_ch_mode", std::string>()) == ChMode::EXACT).to_be_true();
+}
+
+TEST_CASE("choices reject a name outside the table") {
+    cli::ArgParser parser("prog");
+    parser.add<"ap_ch_bad", std::string>().allow(CH_MODES.names());
+    Args args{"prog", "--ap_ch_bad", "bogus"};
+    expect_throws(cli::ParseError, parser.parse(args.argc(), args.argv()));
+}

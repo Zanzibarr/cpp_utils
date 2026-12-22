@@ -258,6 +258,27 @@ TEST_CASE("get_thread_report lists one row per thread and name") {
     }
 }
 
+TEST_CASE("get_thread_report fills M2 for live and exited threads") {
+    TimerRegistry reg;
+    const auto two_laps = [&reg] {  // laps of different length: non-zero variance
+        for (int ms : {1, 5}) {
+            reg.start<"rep_m2">();
+            std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+            reg.stop<"rep_m2">();
+        }
+    };
+    two_laps();
+    std::thread(two_laps).join();
+
+    const auto rows = reg.get_thread_report<std::chrono::milliseconds>();
+    expect(rows.size()).to_equal(std::size_t{2});
+    for (const auto& row : rows) {
+        const double expected = row.stddev * row.stddev * static_cast<double>(row.call_count);
+        expect(row.M2).to_be_greater_than(0.0);
+        expect(std::abs(row.M2 - expected) < 1e-6 * expected).to_be_true();
+    }
+}
+
 TEST_CASE("exited threads are merged via the graveyard") {
     TimerRegistry reg;
     std::thread worker([&reg] {

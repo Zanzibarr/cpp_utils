@@ -83,8 +83,15 @@ reg.series_push<"incumbent">(1501.2);
 auto pts = reg.series_get<"incumbent">();
 for (auto& p : pts) { /* plot p.timestamp_ns, p.value */ }
 
-// Clear all stored points and start fresh.
+// Clear all stored points and start fresh (the origin below is kept).
 reg.series_reset<"incumbent">();
+
+// Time origin for reports: e.g. measure the series from the start of a solve
+// instead of from its first point.  Stored timestamps are unchanged.
+reg.series_set_origin<"incumbent">();                 // now
+reg.series_set_origin<"incumbent">(solve_start);      // any steady_clock::time_point
+std::optional<int64_t> o = reg.series_origin<"incumbent">();   // steady_clock ns, nullopt if unset
+reg.series_clear_origin<"incumbent">();
 ```
 
 ### Report
@@ -93,11 +100,13 @@ reg.series_reset<"incumbent">();
 reg.print_series_report();           // compact preview for each series (first 3 values)
 std::string s = reg.series_report_to_str();   // same report as a string; default shows all values
 std::string t = reg.series_report_to_str(10, origin_ns);   // times relative to origin_ns (steady_clock ns) instead of each series' first point
+// Precedence of the time origin: the series' own (series_set_origin) > origin_ns > the series' first point.
 
 // Programmatic access: one SeriesRow per name.
 for (auto& row : reg.get_series_report()) {
     // row.name   — std::string
     // row.points — std::vector<SeriesPoint>, sorted by timestamp_ns
+    // row.origin_ns — std::optional<int64_t>, set by series_set_origin
 }
 ```
 
@@ -111,6 +120,7 @@ for (auto& row : reg.get_series_report()) {
 | `series_push` (subsequent calls) | **none** — fully lock-free |
 | `series_get` / `get_series_report` | `stats_mutex_` |
 | `series_reset` | `stats_mutex_` |
+| `series_set_origin` / `series_clear_origin` / `series_origin` | `stats_mutex_` |
 | Thread exit (flush to archive) | `stats_mutex_` |
 
 ## Reports
