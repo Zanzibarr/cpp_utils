@@ -3,7 +3,7 @@
 /**
  * @file argparser.hxx
  * @brief CLI argument parser with fluent builder API and optional TOML config overlay.
- * @version 3.2.0
+ * @version 3.2.1
  *
  * @details
  * `ArgParser` parses `argv` into a `ParameterRegistry` (from `parameters.hxx`)
@@ -38,6 +38,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cmath>
 #include <concepts>
 #include <cstddef>
 #include <cstdlib>
@@ -977,6 +978,9 @@ class ArgParser {
         }
         if (std::holds_alternative<double>(val)) {
             double double_val = std::get<double>(val);
+            if (std::isnan(double_val) && (arg.minValue || arg.maxValue)) {  // NaN fails no comparison below
+                throw ParseError(std::format("--{}: value nan is outside the allowed range", arg.name));
+            }
             if (arg.minValue && double_val < std::get<double>(*arg.minValue)) {
                 throw ParseError(std::format("--{}: value {} below minimum {}", arg.name, double_val, std::get<double>(*arg.minValue)));
             }

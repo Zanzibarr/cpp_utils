@@ -143,6 +143,8 @@ Colors are applied per level on the console; file output is always plain text. E
 
 A `<<` operand that itself logs (`lg.info() << f()` with `f()` logging) is safe: the inner stream gets a private buffer.
 
+Manipulators (`std::hex`, `std::setprecision`, ...) last until the end of their message: each stream starts with default formatting.
+
 ## Performance
 
 See [BENCHMARKS.md](../logger/BENCHMARKS.md) for full results.

@@ -3,7 +3,7 @@
 /**
  * @file stats_registry.hxx
  * @brief Counters, gauges, and histograms registry built on top of TimerRegistry.
- * @version 3.2.0
+ * @version 3.2.1
  *
  * @details
  * `StatsRegistry` extends `TimerRegistry` (from `timer.hxx`) with three
@@ -420,12 +420,7 @@ class StatsRegistry : public TimerRegistry {
      */
     template <CTString Name>
     void histogram_create(double low, double high, std::size_t n_buckets = DEFAULT_HISTOGRAM_BUCKETS) {
-        if (low >= high) {
-            throw std::invalid_argument("Histogram low must be < high.");
-        }
-        if (n_buckets == 0) {
-            throw std::invalid_argument("n_buckets must be > 0.");
-        }
+        validate_histogram_params(low, high, n_buckets);
         // Register name first (acquires stats_mutex_) — must happen BEFORE
         // entry.mtx is taken to preserve lock order: stats_mutex_ → entry.mtx.
         ct_ensure_hist_name<Name>();
@@ -444,9 +439,11 @@ class StatsRegistry : public TimerRegistry {
     /**
      * Records value into histogram Name, lazily initialising with [low, high) if
      * histogram_create<Name>() has not been called.
+     * @throws std::invalid_argument unless low < high and n_buckets > 0 (checked on every call).
      */
     template <CTString Name>
     void histogram_record(double val, double low = 0.0, double high = 1.0, std::size_t n_buckets = DEFAULT_HISTOGRAM_BUCKETS) {
+        validate_histogram_params(low, high, n_buckets);  // before registering: a failed call creates nothing
         ct_ensure_hist_name<Name>();
         auto& entry = ct_hist_entries_[ct_stat_id<Name>()];
         std::lock_guard lock(entry.mtx);
@@ -806,6 +803,16 @@ class StatsRegistry : public TimerRegistry {
     }
 
    private:
+    /** @throws std::invalid_argument unless low < high (NaN fails) and n_buckets > 0. */
+    static void validate_histogram_params(double low, double high, std::size_t n_buckets) {
+        if (!(low < high)) {
+            throw std::invalid_argument("Histogram low must be < high.");
+        }
+        if (n_buckets == 0) {
+            throw std::invalid_argument("n_buckets must be > 0.");
+        }
+    }
+
     // ── Compile-time ID helper ────────────────────────────────────────────
 
     template <CTString Name>

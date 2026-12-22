@@ -1,5 +1,6 @@
 #include <cstdio>
 #include <fstream>
+#include <iomanip>
 #include <sstream>
 #include <string>
 
@@ -136,6 +137,21 @@ TEST_CASE("async logger drains the queue on destruction") {
 // ─────────────────────────────────────────────────────────────────────────────
 // File management
 // ─────────────────────────────────────────────────────────────────────────────
+
+TEST_SUITE("stream state")
+
+TEST_CASE("manipulators do not leak into the next message") {
+    const auto path = log_path("manip");
+    {
+        Logger lg{LoggerConfig{}.with_stdout(false).with_file(path)};
+        lg.info() << std::hex << 255 << std::fixed << std::setprecision(1) << ' ' << 0.25;
+        lg.info() << "next " << 255 << ' ' << 0.125;
+    }
+    const auto content = slurp(path);
+    expect(content).to_contain("ff 0.2");
+    expect(content).to_contain("next 255 0.125");
+    std::remove(path.c_str());
+}
 
 TEST_SUITE("file management")
 

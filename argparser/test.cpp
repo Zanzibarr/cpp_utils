@@ -293,6 +293,14 @@ TEST_CASE("value below min throws ParseError") {
     expect_throws(cli::ParseError, parser.parse(args.argc(), args.argv()));
 }
 
+TEST_CASE("nan is rejected when min or max is set") {
+    cli::ArgParser parser("prog");
+    parser.add<"ap_nan", double>().min(0.0).max(1.0);
+
+    Args args{"prog", "--ap_nan", "nan"};
+    expect_throws(cli::ParseError, parser.parse(args.argc(), args.argv()));
+}
+
 TEST_CASE("value at min is accepted") {
     cli::ArgParser parser("prog");
     parser.add<"ap_minat", int>().min(5);

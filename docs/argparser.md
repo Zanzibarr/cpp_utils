@@ -120,7 +120,7 @@ The usage line lists required non-positional options (`--name <type>`) followed 
 
 ## Error Handling
 
-Parse rules: a bare bool flag means `true` (the next token is its value only if it is `true/1/yes/false/0/no`); `-5` is a negative number, not a flag, unless `-5` is a registered shorthand; trailing garbage (`4x`) in a number is rejected; a duplicate shorthand throws; in TOML files unknown keys, duplicate keys and lines without `=` throw `ParseError`.
+Parse rules: a bare bool flag means `true` (the next token is its value only if it is `true/1/yes/false/0/no`); `-5` is a negative number, not a flag, unless `-5` is a registered shorthand; trailing garbage (`4x`) in a number is rejected; `nan` is rejected for a `double` with `min` or `max`; a duplicate shorthand throws; in TOML files unknown keys, duplicate keys and lines without `=` throw `ParseError`.
 
 `parser.parse()` throws `ArgParser::ParseError` on unknown flags, type errors, or constraint violations. Use `argparser_parse()` to convert this to a `bool` return with a printed error message.
 

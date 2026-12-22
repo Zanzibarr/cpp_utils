@@ -1509,6 +1509,14 @@ TEST_CASE("histogram_create throws for duplicate name with different bounds") {
     expect_throws(std::logic_error, reg.histogram_create<"h_dup2">(0.0, 20.0));
 }
 
+TEST_CASE("histogram_record throws on invalid bounds instead of creating the histogram") {
+    StatsRegistry reg;
+    expect_throws(std::invalid_argument, reg.histogram_record<"h_ok">(0.5, 0.0, 1.0, 0));
+    expect_throws(std::invalid_argument, reg.histogram_record<"h_dup">(0.5, 1.0, 1.0));
+    reg.histogram_record<"h_ok">(0.5, 0.0, 1.0, 2);  // a failed call creates nothing
+    expect(reg.histogram_get<"h_ok">().buckets.size() == 2).to_be_true();
+}
+
 TEST_CASE("histogram_create throws when low >= high") {
     StatsRegistry reg;
     expect_throws(std::invalid_argument, reg.histogram_create<"h_lohi">(10.0, 0.0));

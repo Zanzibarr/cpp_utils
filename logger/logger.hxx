@@ -3,7 +3,7 @@
 /**
  * @file logger.hxx
  * @brief Thread-safe logger with synchronous and asynchronous output modes.
- * @version 3.1.0
+ * @version 3.1.1
  *
  * @details
  * `Logger` supports two operating modes selected at construction:
@@ -214,6 +214,13 @@ class Logger {
                 }
                 state_->busy = true;
                 state_->buf.clear();
+                // the stream is reused across messages: undo manipulators (std::hex, std::setprecision, ...) and errors of the last one
+                auto& out = state_->stream;
+                out.clear();
+                out.flags(std::ios_base::skipws | std::ios_base::dec);
+                out.precision(6);
+                out.width(0);
+                out.fill(' ');
             }
         }
 

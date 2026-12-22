@@ -65,6 +65,8 @@ reg.histogram_record<"latency_ms">(1000.0);  // goes to overflow bucket
 reg.histogram_reset<"latency_ms">();
 ```
 
+Without `histogram_create`, the first `histogram_record<n>(v, low, high, n_buckets)` creates the histogram (defaults `[0, 1)`, 10 buckets); later calls ignore the bounds. Both throw `std::invalid_argument` unless `low < high` and `n_buckets > 0`.
+
 Report includes bucket counts and an ASCII bar chart.
 
 ## Series
