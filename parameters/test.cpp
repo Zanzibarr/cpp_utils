@@ -311,3 +311,36 @@ TEST_CASE("global_params supports set and get") {
     int v = global_params().get<"gp_val", int>();
     expect(v).to_equal(int{7});
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// unset
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST_SUITE("unset")
+
+TEST_CASE("unset removes the value from has, get, size and the report") {
+    ParameterRegistry reg;
+    reg.set<"un_a">(1);
+    reg.set<"un_b">(2);
+    reg.unset<"un_a">();
+    expect(reg.has<"un_a">()).to_be_false();
+    expect(reg.size()).to_equal(std::size_t{1});
+    expect(reg.get_report()[0].name).to_equal(std::string{"un_b"});
+    expect_throws(std::out_of_range, reg.get<"un_a", int>());
+}
+
+TEST_CASE("get quotes the unset reason, set clears it") {
+    ParameterRegistry reg;
+    reg.unset<"un_r">("inactive: test");
+    std::string message;
+    try {
+        (void)reg.get<"un_r", int>();
+    } catch (const std::out_of_range& e) {
+        message = e.what();
+    }
+    expect(message.find("un_r (inactive: test)") != std::string::npos).to_be_true();
+    reg.set<"un_r">(3);
+    int val = reg.get<"un_r", int>();
+    expect(val).to_equal(3);
+    expect(reg.size()).to_equal(std::size_t{1});
+}

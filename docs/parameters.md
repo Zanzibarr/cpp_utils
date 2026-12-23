@@ -24,6 +24,10 @@ public:
     template <CTString Name>
     bool has() const;
 
+    template <CTString Name>
+    void unset(std::string reason = {});   // remove the value
+
+
     void print_report() const;   // formatted table to stdout
 };
 ```
@@ -35,6 +39,8 @@ public:
 - any integral type → `int64_t`
 - any floating-point type → `double`
 - `const char*` / `std::string_view` → `std::string`
+
+`get()` throws `std::out_of_range` if the parameter is not set. `unset<Name>(reason)` removes a value: `has()` becomes false, reports skip it, and `get()` throws with `reason` in the message, until the next `set()`.
 
 **Limit:** up to 128 parameters per registry (`MAX_CT_PARAMS`).
 

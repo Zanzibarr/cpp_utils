@@ -29,7 +29,7 @@ class MySolver : public Software {
     }
 
     [[nodiscard]] auto parse(int argc, char** argv) -> bool {
-        return Software::parse(argc, argv, [this] { register_args(); }, [this] { validate_args(); });
+        return Software::parse(argc, argv, [this] { register_args(); });
     }
 
     void run() {
@@ -43,8 +43,7 @@ class MySolver : public Software {
     }
 
    private:
-    void register_args() { add_string<Params::INPUT>('i', "instance file").require(); }
-    void validate_args() { require_file<Params::INPUT>(); }
+    void register_args() { add_string<Params::INPUT>('i', "instance file").require().require_exists(); }
 };
 
 auto main(int argc, char** argv) -> int {
@@ -107,7 +106,7 @@ add_choice<Name>("description", choices, default_enum)   // enum, see below
 add_arg<Name, T>(short_name, desc)     // generic; short_name 0 = none
 ```
 
-Each returns the `cli::Arg&` for further chaining: `.default_val()`, `.min()`, `.max()`, `.allow()`, `.require()`, `.positional()`. `parser_` is a protected data member for anything not covered.
+Each returns the `cli::Arg&` for further chaining: `.default_val()`, `.min()`, `.max()`, `.allow()`, `.require()`, `.positional()`, `.require_exists()`, `.require_parent()`. `parser_` is a protected data member for anything not covered.
 
 For an argument that selects an enum value, define one [`Choices`](argparser.md#enum-choices) table: it provides the allowed names, the default and the conversion.
 
@@ -119,6 +118,16 @@ switch (arg_choice<Params::MODE>(MODES)) { ... }                             // 
 ```
 
 The stored value is still a `std::string` (`arg<Params::MODE, std::string>()`). Without a default, use `add_string<Name>(...).require().allow(MODES.names())`; `arg_choice` reads it the same way.
+
+Arguments that make sense only for some value of another one go in a [group](argparser.md#groups-of-arguments):
+
+```cpp
+add_group<Params::MODE>("Exact search", MODES, {Mode::EXACT}, [this] {
+    add_int<Params::DEPTH>("search depth").default_val(3);
+});
+```
+
+Giving `--depth` in another mode is then a parse error, and `arg<Params::DEPTH, int>()` throws `std::out_of_range`.
 
 ### Parameter names
 
@@ -146,11 +155,11 @@ Plain string literals (`arg<"iters", int>()`) still work.
 
 ### Validation helpers
 
-For use inside the `validate` callback. Reject the command line by throwing `cli::ParseError("...")`: it is reported like any other parse error.
+For use inside the `validate` callback. For paths prefer `.require_exists()` / `.require_parent()` at registration, which need no call here. Reject the command line by throwing `cli::ParseError("...")`: it is reported like any other parse error.
 
 | Function | Description |
 |----------|-------------|
-| `set_arg<Name>(value)` | Overrides a parsed value (normalisation) and keeps `params()` in sync; `min`/`max`/`allow` still apply |
+| `set_arg<Name>(value)` | Overrides a parsed value (normalisation) and keeps `params()` in sync; `min`/`max`/`allow` and the path checks still apply; throws if inactive |
 | `add_parse_warning(msg)` | Collects a warning, logged right after the header |
 | `add_header_line(line)` | Appends a custom line to the header |
 | `make_absolute<Name>()` | Rewrites `--Name` as an absolute, normalised path (empty = untouched) |

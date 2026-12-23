@@ -3,7 +3,7 @@
 /**
  * @file software.hxx
  * @brief Interface for a piece of software (with CLI) that needs logging/stats/book-keeping.
- * @version 0.3.0
+ * @version 0.4.0
  *
  * @details
  * `Software` is a toolkit base class: it owns an `ArgParser`, the resulting
@@ -26,8 +26,7 @@
  *
  *       auto parse(int argc, char** argv) -> bool {
  *           return Software::parse(
- *               argc, argv, [this] { add_string<Params::INPUT>('i', "instance file").require(); },
- *               [this] { require_file<Params::INPUT>(); });
+ *               argc, argv, [this] { add_string<Params::INPUT>('i', "instance file").require().require_exists(); });
  *       }
  *
  *       void solve() {
@@ -58,6 +57,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <concepts>
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
@@ -67,6 +67,7 @@
 #include <format>
 #include <fstream>
 #include <functional>
+#include <initializer_list>
 #include <limits>
 #include <new>
 #include <optional>
@@ -424,10 +425,35 @@ class Software {
         return add_string<Name>(desc).default_val(choices.name(def)).allow(choices.names());
     }
 
+    /**
+     * Registers arguments that are active only while `--Key` (registered before) has one
+     * of `values`: those added by `register_args()`, which may nest further groups.
+     * Giving an inactive argument is a parse error, reading it with `arg()` throws
+     * `std::out_of_range`.  See `cli::ArgParser::add_group()`.
+     *
+     * @param title  Heading of the group in `--help`.
+     */
+    template <CTString Key, typename T, std::invocable F>
+    void add_group(std::string_view title, std::initializer_list<T> values, F&& register_args) {
+        parser_.add_group<Key>(title, values, std::forward<F>(register_args));
+    }
+
+    /** `add_group()` with a single value, e.g. `true` for a bool `Key`. */
+    template <CTString Key, typename T, std::invocable F>
+    void add_group(std::string_view title, const T& value, F&& register_args) {
+        parser_.add_group<Key>(title, value, std::forward<F>(register_args));
+    }
+
+    /** `add_group()` for a `Key` registered with `add_choice()`; pass the same `choices`. */
+    template <CTString Key, typename E, std::size_t N, std::invocable F>
+    void add_group(std::string_view title, const cli::Choices<E, N>& choices, std::initializer_list<E> values, F&& register_args) {
+        parser_.add_group<Key>(title, choices, values, std::forward<F>(register_args));
+    }
+
     /** Parsed parameters (empty before `parse()`); read-only snapshot of the parser's result. */
     [[nodiscard]] auto params() const -> const ParameterRegistry& { return params_; }
 
-    /** Shorthand for `params().get<Name, T>()`. */
+    /** Shorthand for `params().get<Name, T>()`; throws `std::out_of_range` if `Name` is inactive (`add_group()`). */
     template <CTString Name, typename T>
     [[nodiscard]] auto arg() const -> decltype(auto) {
         return params_.get<Name, T>();
@@ -441,9 +467,9 @@ class Software {
 
     /**
      * Overrides a parsed value (e.g. normalisation inside `validate`), keeping
-     * `params()` in sync.  `min` / `max` / `allow` still apply.
+     * `params()` in sync.  `min` / `max` / `allow` and the path checks still apply.
      *
-     * @throws cli::ParseError if `Name` is not registered or the value is rejected.
+     * @throws cli::ParseError if `Name` is not registered or inactive, or the value is rejected.
      */
     template <CTString Name, typename T>
     void set_arg(T value) {

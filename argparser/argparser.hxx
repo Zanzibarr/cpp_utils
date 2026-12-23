@@ -3,7 +3,7 @@
 /**
  * @file argparser.hxx
  * @brief CLI argument parser with fluent builder API and optional TOML config overlay.
- * @version 3.2.2
+ * @version 3.3.0
  *
  * @details
  * `ArgParser` parses `argv` into a `ParameterRegistry` (from `parameters.hxx`)
@@ -24,6 +24,9 @@
  *     values before CLI flags, so CLI always wins.
  *   - `Choices` tables mapping CLI names to enum values, so the `allow()` list
  *     and the string -> enum conversion cannot drift apart.
+ *   - Groups of arguments that exist only when another argument has a given value
+ *     (`add_group()`): giving or reading an inactive argument is an error.
+ *   - Path checks for string arguments: `require_exists()`, `require_parent()`.
  *   - `auto_params` struct generation via `ARGPARSER_STRUCT` macro for
  *     zero-overhead struct-style access.
  *
@@ -43,9 +46,11 @@
 #include <cstddef>
 #include <cstdlib>
 #include <deque>
+#include <filesystem>
 #include <format>
 #include <fstream>
 #include <functional>
+#include <initializer_list>
 #include <iostream>
 #include <optional>
 #include <ranges>
@@ -54,10 +59,12 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <type_traits>
 #include <typeindex>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -163,9 +170,16 @@ struct Arg {
     std::vector<Value> choices{};                        // allowed values (any type)
     std::function<bool(const Value&)> allowPredicate{};  // optional programmatic allow-check
 
-    std::function<void(const Value&)> setter;  // populates the ParameterRegistry on parse()
+    std::function<void(const Value&)> setter;   // populates the ParameterRegistry on parse()
+    std::function<void(std::string)> unsetter;  // removes the value from the ParameterRegistry (inactive argument)
 
     bool isPositional = false;  // filled from a bare token rather than from --name
+
+    bool mustExist = false;        // path of an existing regular file
+    bool parentMustExist = false;  // path in an existing directory
+
+    std::optional<std::size_t> group{};  // innermost enclosing add_group(), none = always active
+    std::string inactiveReason{};        // set by parse(); empty = active
 
     // ── fluent builders ────────────────────────────────────────────────
 
@@ -192,8 +206,35 @@ struct Arg {
         return *this;
     }
 
+    /** The argument must be given (inside `add_group()`: only while the group is active). */
     auto require() -> Arg& {
         required = true;
+        return *this;
+    }
+
+    /**
+     * Path argument: if given, it must name an existing regular file.  The value is stored
+     * as an absolute, normalised path.
+     *
+     * Checked once defaults, config file and command line are merged (so an overridden
+     * default is not), and on `set()`.  An empty path means "none" and is accepted,
+     * unless the argument is `require()`d.
+     * @throws ParseError if the argument type is not `std::string`.
+     */
+    auto require_exists() -> Arg& {
+        check_is_string("require_exists");
+        mustExist = true;
+        return *this;
+    }
+
+    /**
+     * Path argument: if given, its parent directory must exist (e.g. output files).
+     * Otherwise as `require_exists()`.
+     * @throws ParseError if the argument type is not `std::string`.
+     */
+    auto require_parent() -> Arg& {
+        check_is_string("require_parent");
+        parentMustExist = true;
         return *this;
     }
 
@@ -312,6 +353,12 @@ struct Arg {
    private:
     friend class ArgParser;
 
+    void check_is_string(std::string_view method) const {
+        if (type != typeid(std::string)) {
+            throw ParseError(std::format("{}() only applies to string arguments (--{})", method, name));
+        }
+    }
+
     template <typename T, typename F>
     void set_predicate(F&& predicate) {
         if constexpr (std::is_invocable_r_v<bool, F&, const T&>) {
@@ -410,9 +457,50 @@ class ArgParser {
                         reg_.set<Name, std::string>(std::get<std::string>(val));
                     }
                 },
+            .unsetter = [this](std::string reason) { reg_.unset<Name>(std::move(reason)); },
+            .group = current_group_,
         });
 
         return args_.back();
+    }
+
+    /**
+     * Registers arguments that are active only while argument `Key` has one of `values`:
+     * every `add()` made by `register_args()` belongs to the group.  Groups nest: an
+     * inner group also needs the conditions of the enclosing ones.
+     *
+     * After `parse()`, an inactive argument has no value, not even its default: `has()`
+     * is false, `get()` throws `std::out_of_range` and `set()` throws `ParseError`.
+     * Giving it on the command line or in the config file is a `ParseError`; its
+     * `require()` and path checks do not apply.  Activity is decided by `parse()`: a later
+     * `set()` of `Key` does not change it.
+     *
+     * @code
+     *   parser.add_group<"model">("Cuts", {"b", "c"}, [&] { parser.add<"cut_depth", int>().default_val(0); });
+     * @endcode
+     *
+     * @param title  Heading of the group in `--help`.
+     * @throws ParseError if `Key` is not registered yet, or cannot have one of `values`.
+     */
+    template <CTString Key, typename T, std::invocable F>
+    void add_group(std::string_view title, std::initializer_list<T> values, F&& register_args) {
+        add_group_impl(Key.view(), title, values, std::forward<F>(register_args));
+    }
+
+    /** `add_group()` with a single value, e.g. `true` for a bool `Key`. */
+    template <CTString Key, typename T, std::invocable F>
+    void add_group(std::string_view title, const T& value, F&& register_args) {
+        add_group_impl(Key.view(), title, std::span<const T>(&value, 1), std::forward<F>(register_args));
+    }
+
+    /** `add_group()` for a `Key` whose values are the names of `choices`, given as enum values. */
+    template <CTString Key, typename E, std::size_t N, std::invocable F>
+    void add_group(std::string_view title, const Choices<E, N>& choices, std::initializer_list<E> values, F&& register_args) {
+        std::vector<std::string> names;
+        for (const E value : values) {
+            names.emplace_back(choices.name(value));
+        }
+        add_group_impl(Key.view(), title, names, std::forward<F>(register_args));
     }
 
     /**
@@ -422,7 +510,7 @@ class ArgParser {
      * `parse()`.  Not before it: `parse()` resets every argument to its default or
      * CLI / config value, so an earlier `set()` is lost.
      *
-     * @throws ParseError if the parameter is not registered.
+     * @throws ParseError if the parameter is not registered or inactive (`add_group()`), or the value is rejected.
      */
     template <CTString Name, typename T>
     auto set(T value) -> void {
@@ -435,10 +523,10 @@ class ArgParser {
      * The compile-time overload above exists so that a caller who knows the name at
      * compile time cannot misspell it.  This one is for the callers who do not: a
      * plugin system where the name is assembled at runtime, or a binding layer.  Both
-     * go through the same `validate()`, so `min`/`max`/`allow` hold either way.
+     * go through the same checks, so `min`/`max`/`allow` and the path checks hold either way.
      * Same timing as the overload above: during or after `parse()`, not before.
      *
-     * @throws ParseError if the parameter is not registered.
+     * @throws ParseError if the parameter is not registered or inactive (`add_group()`), or the value is rejected.
      */
     template <typename T>
     auto set(std::string_view name, T value) -> void {
@@ -452,7 +540,7 @@ class ArgParser {
      * `--config <file>` is consumed before the second CLI pass and never
      * forwarded to the normal argument matching logic.
      *
-     * @throws ParseError on unknown flags, missing required args, type errors, etc.
+     * @throws ParseError on unknown flags, missing required args, inactive args, type errors, etc.
      */
     void parse(int argc, char** argv) { parse_impl(std::span<char*>(argv, static_cast<std::size_t>(argc))); }
 
@@ -508,7 +596,7 @@ class ArgParser {
 
     // ── accessors ──────────────────────────────────────────────────────
 
-    /** Returns `true` if `Name` was set (from CLI, TOML config, or a default value). */
+    /** Returns `true` if `Name` was set (from CLI, TOML config, or a default value) and is active. */
     template <CTString Name>
     [[nodiscard]] auto has() const -> bool {
         return reg_.has<Name>();
@@ -517,7 +605,7 @@ class ArgParser {
     /**
      * Returns the parsed value for `Name` as type `T`.
      *
-     * @throws std::out_of_range       if `Name` was not parsed.
+     * @throws std::out_of_range       if `Name` was not parsed or is inactive (`add_group()`).
      * @throws std::bad_variant_access if `T` does not match the stored type.
      */
     template <CTString Name, typename T>
@@ -557,14 +645,14 @@ class ArgParser {
 
         out << "Usage: " << programName_;
         for (const auto& arg : args_) {
-            if (arg.required && !arg.isPositional) {
+            if (arg.required && !arg.isPositional && !arg.group) {
                 out << std::format(" --{} <{}>", arg.name, type_to_string(arg.type));
             }
         }
         out << " [options]";
         for (const auto& arg : args_) {
             if (arg.isPositional) {
-                out << (arg.required ? std::format(" <{}>", arg.name) : std::format(" [{}]", arg.name));
+                out << (arg.required && !arg.group ? std::format(" <{}>", arg.name) : std::format(" [{}]", arg.name));
             }
         }
         out << '\n';
@@ -575,18 +663,145 @@ class ArgParser {
         out << pad_left("  -h, --help") << "Show this help message\n";
         out << pad_left("  -C, --config <file>") << "Load parameters from a TOML config file\n";
 
-        for (const auto& arg : args_) {
-            std::string left = arg.isPositional ? "  " + arg.name : "  --" + arg.name;
-            if (arg.shortName != 0) {
-                left += std::format(", -{}", arg.shortName);
+        // The arguments of one group (none = those outside any group), below its heading if there are any
+        const auto print_args = [&](std::optional<std::size_t> group) {
+            bool heading = !group.has_value();  // already printed
+            for (const auto& arg : args_) {
+                if (arg.group != group) {
+                    continue;
+                }
+                if (!heading) {
+                    out << std::format("\n{} (only with {}):\n", groups_[*group].title, group_needs(*group));
+                    heading = true;
+                }
+                std::string left = arg.isPositional ? "  " + arg.name : "  --" + arg.name;
+                if (arg.shortName != 0) {
+                    left += std::format(", -{}", arg.shortName);
+                }
+                left += std::format(" <{}>", type_to_string(arg.type));
+                out << pad_left(std::move(left)) << arg.help << format_arg_annotations(arg) << '\n';
             }
-            left += std::format(" <{}>", type_to_string(arg.type));
-            out << pad_left(std::move(left)) << arg.help << format_arg_annotations(arg) << '\n';
+        };
+        print_args(std::nullopt);
+        for (std::size_t i = 0; i < groups_.size(); ++i) {
+            print_args(i);
         }
         return out.str();
     }
 
    private:
+    // ── groups ─────────────────────────────────────────────────────────
+
+    // Arguments registered by one add_group() call
+    struct Group {
+        std::string title;
+        std::string key;                            // name of the controlling argument
+        std::function<bool(const Value&)> accepts;  // active if it accepts the value of `key`
+        std::string needs;                          // the condition, for messages: "--key a|b"
+        std::optional<std::size_t> parent;          // enclosing group
+    };
+
+    template <typename R, typename F>
+    void add_group_impl(std::string_view key, std::string_view title, const R& values, F&& register_args) {
+        Arg* key_arg = find_arg(std::string{key});
+        if (key_arg == nullptr) {
+            throw ParseError(std::format("add_group('{}'): --{} is not registered yet", title, key));
+        }
+        std::vector<Value> accepted;
+        std::string needs = display_name(*key_arg) + ' ';
+        for (const auto& val : values) {
+            Value value = key_arg->normalize_and_store(val);
+            validate(*key_arg, value);  // a value `key` can never have is a typo
+            needs += (accepted.empty() ? "" : "|") + value_to_string(value);
+            accepted.push_back(std::move(value));
+        }
+        if (accepted.empty()) {
+            throw ParseError(std::format("add_group('{}'): no values given for --{}", title, key));
+        }
+        groups_.push_back({
+            .title = std::string{title},
+            .key = std::string{key},
+            .accepts = [accepted = std::move(accepted)](const Value& val) { return std::ranges::find(accepted, val) != accepted.end(); },
+            .needs = std::move(needs),
+            .parent = current_group_,
+        });
+
+        // Restores the enclosing group even if register_args() throws
+        struct Restore {
+            std::optional<std::size_t>& current;
+            std::optional<std::size_t> previous;
+            ~Restore() { current = previous; }
+        };
+        const Restore restore{.current = current_group_, .previous = current_group_};
+        current_group_ = groups_.size() - 1;
+        std::invoke(std::forward<F>(register_args));
+    }
+
+    /** Every condition of a group, outermost first. */
+    [[nodiscard]] auto group_needs(std::size_t idx) const -> std::string {
+        const Group& group = groups_[idx];
+        return group.parent ? group_needs(*group.parent) + ", " + group.needs : group.needs;
+    }
+
+    /** First unmet condition of a group, outermost first; empty if the group is active. */
+    [[nodiscard]] auto unmet_condition(std::optional<std::size_t> idx) -> std::string {
+        if (!idx) {
+            return {};
+        }
+        const Group& group = groups_[*idx];
+        if (auto unmet = unmet_condition(group.parent); !unmet.empty()) {
+            return unmet;
+        }
+        // The key may itself be in a group. No cycles: a key is registered before the groups it controls.
+        if (auto unmet = unmet_condition(find_arg(group.key)->group); !unmet.empty()) {
+            return unmet;
+        }
+        const auto value = parsed_.find(group.key);
+        return value != parsed_.end() && group.accepts(value->second) ? std::string{} : group.needs;
+    }
+
+    /** Rejects the inactive arguments that were given, and drops the value (default) of the others. */
+    void resolve_groups() {
+        for (auto& arg : args_) {
+            const auto unmet = unmet_condition(arg.group);
+            arg.inactiveReason = unmet.empty() ? std::string{} : "needs " + unmet;
+            if (!unmet.empty() && given_.contains(arg.name)) {
+                throw ParseError(std::format("{} {}", display_name(arg), arg.inactiveReason));
+            }
+        }
+        for (const auto& arg : args_) {  // only now: the conditions read parsed_
+            if (!arg.inactiveReason.empty()) {
+                parsed_.erase(arg.name);
+                arg.unsetter("inactive: " + arg.inactiveReason);
+            }
+        }
+    }
+
+    // ── paths ──────────────────────────────────────────────────────────
+
+    /** Makes the value of a path argument absolute and checks it; other arguments are left untouched. */
+    static void resolve_path(const Arg& arg, Value& value) {
+        if (!arg.mustExist && !arg.parentMustExist) {
+            return;
+        }
+        auto& str = std::get<std::string>(value);
+        if (str.empty()) {
+            if (arg.required) {
+                throw ParseError(std::format("{}: empty path", display_name(arg)));
+            }
+            return;
+        }
+        std::error_code err;
+        const auto path = std::filesystem::absolute(str).lexically_normal();
+        if (arg.mustExist && !std::filesystem::is_regular_file(path, err)) {
+            throw ParseError(std::format("{}: file '{}' does not exist", display_name(arg), path.string()));
+        }
+        if (arg.parentMustExist && !std::filesystem::is_directory(path.parent_path(), err)) {
+            throw ParseError(std::format("{}: directory '{}' does not exist", display_name(arg), path.parent_path().string()));
+        }
+        str = path.string();
+    }
+
     // ── help helpers ──────────────────────────────────────────────────
 
     static constexpr std::size_t MIN_HELP_COL_WIDTH = 24;
@@ -622,6 +837,9 @@ class ArgParser {
             }
             result += ']';
         }
+        if (arg.mustExist) {
+            result += " (existing file)";
+        }
         if (arg.required) {
             result += " (required)";
         }
@@ -653,8 +871,12 @@ class ArgParser {
         if (arg == nullptr) {
             throw ParseError(std::format("unknown argument: --{}", name_str));
         }
+        if (!arg->inactiveReason.empty()) {
+            throw ParseError(std::format("cannot set {}: inactive, {}", display_name(*arg), arg->inactiveReason));
+        }
         Value normalized = arg->normalize_and_store(value);
         validate(*arg, normalized);
+        resolve_path(*arg, normalized);
         parsed_[name_str] = normalized;
         arg->setter(normalized);
     }
@@ -697,6 +919,7 @@ class ArgParser {
 
     void parse_impl(std::span<char*> argv_span) {
         build_lookup_maps();
+        given_.clear();
 
         // 1. Seed defaults. Validated here rather than in default_val(), since min/max/allow
         //    may be declared after it in the builder chain.
@@ -731,17 +954,21 @@ class ArgParser {
         // 3. Second pass: apply CLI flags (override TOML values)
         parse_cli_arguments(remaining);
 
-        // 4. Check required
+        // 4. Reject the inactive arguments that were given, drop the others
+        resolve_groups();
+
+        // 5. Check required
         for (const auto& arg : args_) {
-            if (arg.required && !parsed_.contains(arg.name)) {
+            if (arg.required && arg.inactiveReason.empty() && !parsed_.contains(arg.name)) {
                 throw ParseError(std::format("required argument missing: {}", display_name(arg)));
             }
         }
 
-        // 5. Populate the compile-time ParameterRegistry from all parsed values.
+        // 6. Check the paths and populate the compile-time ParameterRegistry from all parsed values.
         for (const auto& arg : args_) {
             auto parsed_iter = parsed_.find(arg.name);
             if (parsed_iter != parsed_.end()) {
+                resolve_path(arg, parsed_iter->second);
                 arg.setter(parsed_iter->second);
             }
         }
@@ -774,6 +1001,7 @@ class ArgParser {
                     throw ParseError(std::format("unexpected token: {}", tok));
                 }
                 seen_cli.insert(slot->name);
+                given_.insert(slot->name);
                 parsed_[slot->name] = parse_value(*slot, tok);
                 validate(*slot, parsed_[slot->name]);
                 continue;
@@ -788,6 +1016,7 @@ class ArgParser {
                 throw ParseError(std::format("duplicate CLI argument: --{}", key));
             }
 
+            given_.insert(key);
             process_cli_value(*arg, key, remaining, i);
             validate(*arg, parsed_[key]);
         }
@@ -853,6 +1082,7 @@ class ArgParser {
             Value toml_value = parse_value(*arg, rawVal);
             validate(*arg, toml_value);
             parsed_[key] = toml_value;
+            given_.insert(key);
         }
     }
 
@@ -1029,7 +1259,10 @@ class ArgParser {
     std::string programName_;
     std::string description_;
     std::deque<Arg> args_;  // deque: add() hands out references that must survive later add() calls
+    std::vector<Group> groups_;
+    std::optional<std::size_t> current_group_;  // the one add() registers into
     std::unordered_map<std::string, Value> parsed_;
+    std::unordered_set<std::string> given_;  // arguments of the last parse() that came from the command line or the config file
     ParameterRegistry reg_;
 };
 

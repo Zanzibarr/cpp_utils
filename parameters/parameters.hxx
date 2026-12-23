@@ -3,7 +3,7 @@
 /**
  * @file parameters.hxx
  * @brief O(1) compile-time named parameter registry with type-safe get/set.
- * @version 2.0.0
+ * @version 2.1.0
  *
  * @details
  * `ParameterRegistry` stores named values indexed by `CTString` literals.
@@ -40,6 +40,7 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -201,8 +202,24 @@ class ParameterRegistry {
         if (!slot.active) {
             slot.name = std::string(Name.view());
             slot.active = true;
+            slot.unset_reason.clear();
             active_indices_.push_back(idx);
         }
+    }
+
+    /**
+     * Removes the value of Name: `has()` returns false, `get()` throws and reports skip it,
+     * until the next `set()`.  No effect on the value if Name was never set.
+     *
+     * @param reason  Optional explanation, appended to the message of the exception thrown by `get()`.
+     */
+    template <CTString Name>
+    void unset(std::string reason = {}) {
+        const std::size_t idx = CtParamID<hash_name(Name)>::value();
+        auto& slot = slots_[idx];
+        slot.active = false;
+        slot.unset_reason = std::move(reason);
+        std::erase(active_indices_, idx);
     }
 
     // ── Read ──────────────────────────────────────────────────────────────
@@ -220,7 +237,7 @@ class ParameterRegistry {
      *   - bool      → bool
      *   - strings   → std::string
      *
-     * @throws std::out_of_range   if Name has not been set.
+     * @throws std::out_of_range   if Name has not been set, or was removed by unset().
      * @throws std::runtime_error  if T does not match the stored type.
      */
     template <CTString Name, typename T>
@@ -228,7 +245,8 @@ class ParameterRegistry {
         const std::size_t idx = CtParamID<hash_name(Name)>::value();
         const auto& slot = slots_[idx];
         if (!slot.active) {
-            throw std::out_of_range(std::format("ParameterRegistry: parameter not set: {}", std::string(Name.view())));
+            throw std::out_of_range(std::format("ParameterRegistry: parameter not set: {}{}", std::string(Name.view()),
+                                                slot.unset_reason.empty() ? "" : std::format(" ({})", slot.unset_reason)));
         }
         if (!std::holds_alternative<T>(slot.value)) {
             throw std::runtime_error(std::format("ParameterRegistry: type mismatch for {}", std::string(Name.view())));
@@ -311,6 +329,7 @@ class ParameterRegistry {
         Value value;
         std::string name;
         bool active = false;
+        std::string unset_reason{};  // why unset() removed the value
     };
 
     std::array<Slot, MAX_CT_PARAMS> slots_;

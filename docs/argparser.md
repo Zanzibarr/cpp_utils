@@ -21,7 +21,9 @@ parser.add<"name", Type>()
     .min(0)                   // int range check
     .max(100)
     .allow({"adam", "sgd"})   // restrict to known values
-    .positional(true);        // filled from a bare token, in registration order
+    .positional(true)         // filled from a bare token, in registration order
+    .require_exists()         // string only: path of an existing file
+    .require_parent();        // string only: path in an existing directory
 ```
 
 **Supported types:** `int`, `double`, `bool`, `std::string`
@@ -63,7 +65,7 @@ It also takes a lambda/invocable:
 
 A generator is `f()` returning a range; a predicate is `f(T)->bool` with `T` the argument type (`int`, `double`, `bool`, `std::string`). Choices and predicate combine. Use an explicitly typed parameter (`int`, `const std::string&`, ...); generic `auto` lambdas fail to compile unless valid for every value type. A callable matching neither throws `ParseError`; a rejected value throws `ParseError` ("rejected by allow() predicate").
 
-Values can be set from code, bypassing the CLI (`min`/`max`/`allow` still apply; throws `ParseError` if unregistered). Call `set` from the `parse()` callback, to normalise or validate, or after `parse()`. A `set` before `parse()` is lost: parsing resets every argument to its default or CLI/config value.
+Values can be set from code, bypassing the CLI (`min`/`max`/`allow` and the path checks still apply; throws `ParseError` if unregistered or inactive). Call `set` from the `parse()` callback, to normalise or validate, or after `parse()`. A `set` before `parse()` is lost: parsing resets every argument to its default or CLI/config value.
 
 ```cpp
 parser.set<"batch_size">(64);          // name known at compile time
@@ -98,6 +100,45 @@ Mode mode = MODES.parse(parser.get<"mode", std::string>());
 
 Empty names and duplicate names or values are compile errors. An enum value missing from the table is not detected: it is just not selectable. The argument itself stays a `std::string`.
 
+## Groups of arguments
+
+`add_group<Key>` registers arguments that are active only while `--Key` has a given value. Everything added inside the callback belongs to the group, so a new argument is covered without writing a check. Groups nest: the inner one needs both conditions.
+
+```cpp
+parser.add_group<"mode">("Exact search", MODES, {Mode::EXACT}, [&] {
+    parser.add<"depth", int>().default_val(3);
+    parser.add<"cuts", bool>().default_val(true);
+
+    parser.add_group<"cuts">("Cuts", true, [&] {
+        parser.add<"cut_tol", double>().default_val(0.5);
+    });
+});
+```
+
+| Form | Active when `--Key` is |
+|------|------------------------|
+| `add_group<Key>(title, value, fn)` | `value` |
+| `add_group<Key>(title, {a, b}, fn)` | one of the values |
+| `add_group<Key>(title, choices, {E::A, E::B}, fn)` | the name of one of the enum values |
+
+`Key` must be registered before the group; an unknown key, or a value it cannot have, throws `ParseError`.
+
+An inactive argument:
+- throws `ParseError` if given, on the command line or in the TOML file: `--depth needs --mode exact`
+- has no value, not even its default: `has()` is false, `get()` throws `std::out_of_range` (naming the unmet condition), `set()` throws `ParseError`
+- is not subject to `require()` or to the path checks
+
+Activity is decided by `parse()`: changing `Key` later with `set()` does not update it. For rules between arguments that are not of the form "B needs A = value", use the `parse()` callback.
+
+## Path arguments
+
+```cpp
+parser.add<"input", std::string>().require().require_exists();         // an existing regular file
+parser.add<"output", std::string>().default_val("").require_parent();  // its directory must exist
+```
+
+Both store the path as absolute and normalised, and throw `ParseError` if the check fails (or, at registration, if the argument is not a string). They are checked on the final value, after defaults, TOML and CLI are merged, and on `set()`. An empty path means "none" and is accepted, unless the argument is `require()`d.
+
 ## TOML Config Overlay
 
 Pass `--config path.toml` on the command line to load a config file. The built-in TOML parser handles flat `key = value` pairs; `[table]` headers are ignored.
@@ -114,7 +155,7 @@ optimizer = "sgd"
 
 The usage line lists required non-positional options (`--name <type>`) followed by `[options]` and positionals.
 
-`--help` / `-h` prints a formatted table of all arguments with their types, defaults, and descriptions, then exits.
+`--help` / `-h` prints a formatted table of all arguments with their types, defaults, and descriptions, then exits. Arguments outside any group come first, then one section per group: `Cuts (only with --mode exact, --cuts true):`.
 
 `print_help()` prints the same table on demand; `help_str()` returns it as a string (e.g. to route it through a logger).
 
@@ -122,7 +163,7 @@ The usage line lists required non-positional options (`--name <type>`) followed 
 
 Parse rules: a bare bool flag means `true` (the next token is its value only if it is `true/1/yes/false/0/no`); `-5` is a negative number, not a flag, unless `-5` is a registered shorthand; trailing garbage (`4x`) in a number is rejected; `nan` is rejected for a `double` with `min` or `max`; a duplicate shorthand throws; in TOML files unknown keys, duplicate keys and lines without `=` throw `ParseError`.
 
-`parser.parse()` throws `ArgParser::ParseError` on unknown flags, type errors, or constraint violations. Use `argparser_parse()` to convert this to a `bool` return with a printed error message.
+`parser.parse()` throws `ArgParser::ParseError` on unknown flags, inactive arguments, type errors, or constraint violations. Use `argparser_parse()` to convert this to a `bool` return with a printed error message.
 
 ## Example
 

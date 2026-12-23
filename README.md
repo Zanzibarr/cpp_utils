@@ -67,6 +67,35 @@ Transitive dependency summary:
 | thread_pool | `thread_pool.hxx` |
 | software | `software.hxx`, `argparser.hxx`, `parameters.hxx`, `logger.hxx`, `ansi_colors.hxx`, `stats_registry.hxx`, `timer.hxx`, `limits.hxx`, `ct_string.hxx` |
 
+## Importing with CMake
+
+Recommended over copying: the project names a version, CMake downloads it at configure time.
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(cpp_utils
+    GIT_REPOSITORY https://github.com/Zanzibarr/cpp_utils.git
+    GIT_TAG v1.0.0
+    GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(cpp_utils)
+
+target_link_libraries(my_app PRIVATE cpp_utils::cpp_utils)
+```
+
+```cpp
+#include "logger/logger.hxx"   // <module>/<header>, as in this repo
+```
+
+The whole repo is downloaded, but only the headers you include (and their dependencies) are compiled. To upgrade, change `GIT_TAG`; a branch name also works, but builds are then not reproducible.
+
+To build against a local checkout, uncommitted edits included:
+
+```bash
+cmake -S . -B build -DFETCHCONTENT_SOURCE_DIR_CPP_UTILS="$HOME/path/to/cpp_utils"
+```
+
+Tags version the repo as a whole; each header also has its own `@version`.
+
 ## Copying Headers into Your Project
 
 `copy_util.py` copies a utility and all its transitive dependencies into a flat destination folder, rewriting cross-project `#include` paths so everything works from a single directory.

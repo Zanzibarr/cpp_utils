@@ -881,3 +881,201 @@ TEST_CASE("choices reject a name outside the table") {
     Args args{"prog", "--ap_ch_bad", "bogus"};
     expect_throws(cli::ParseError, parser.parse(args.argc(), args.argv()));
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Groups
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST_SUITE("groups")
+
+// --gr_mode fast|exact|none; [exact] --gr_depth, --gr_user; [exact, gr_user] --gr_tol
+static void add_grouped_args(cli::ArgParser& parser) {
+    parser.add<"gr_mode", std::string>().default_val(CH_MODES.name(ChMode::FAST)).allow(CH_MODES.names());
+    parser.add_group<"gr_mode">("Exact options", CH_MODES, {ChMode::EXACT}, [&] {
+        parser.add<"gr_depth", int>().default_val(3);
+        parser.add<"gr_user", bool>().default_val(true);
+        parser.add_group<"gr_user">("User options", true, [&] { parser.add<"gr_tol", double>().default_val(0.5); });
+    });
+    parser.add<"gr_after", int>().default_val(1);
+}
+
+static auto parse_error(cli::ArgParser& parser, Args args) -> std::string {
+    try {
+        parser.parse(args.argc(), args.argv());
+    } catch (const cli::ParseError& e) {
+        return e.what();
+    }
+    return "";
+}
+
+TEST_CASE("active group: defaults and given values are readable") {
+    cli::ArgParser parser("prog");
+    add_grouped_args(parser);
+    expect(parse_error(parser, {"prog", "--gr_depth", "7", "--gr_mode", "exact"})).to_equal(std::string{});
+    int depth = parser.get<"gr_depth", int>();
+    double tol = parser.get<"gr_tol", double>();
+    expect(depth).to_equal(7);
+    expect(tol).to_approx_equal(0.5);
+}
+
+TEST_CASE("inactive group: no value, reads and set() throw") {
+    cli::ArgParser parser("prog");
+    add_grouped_args(parser);
+    expect(parse_error(parser, {"prog"})).to_equal(std::string{});
+    expect(parser.has<"gr_depth">()).to_be_false();
+    expect(parser.has<"gr_tol">()).to_be_false();
+    expect(parser.has<"gr_after">()).to_be_true();
+    expect_throws(std::out_of_range, parser.get<"gr_depth", int>());
+    expect_throws(cli::ParseError, parser.set<"gr_depth">(1));
+}
+
+TEST_CASE("giving an inactive argument throws, even with its default value") {
+    cli::ArgParser parser("prog");
+    add_grouped_args(parser);
+    expect(parse_error(parser, {"prog", "--gr_depth", "3"})).to_equal(std::string{"--gr_depth needs --gr_mode exact"});
+}
+
+TEST_CASE("nested group needs both conditions, the outermost is reported first") {
+    cli::ArgParser parser("prog");
+    add_grouped_args(parser);
+    expect(parse_error(parser, {"prog", "--gr_tol", "1"})).to_equal(std::string{"--gr_tol needs --gr_mode exact"});
+    expect(parse_error(parser, {"prog", "--gr_mode", "exact", "--gr_user", "false", "--gr_tol", "1"}))
+        .to_equal(std::string{"--gr_tol needs --gr_user true"});
+}
+
+TEST_CASE("inner condition off: only the inner group is inactive") {
+    cli::ArgParser parser("prog");
+    add_grouped_args(parser);
+    expect(parse_error(parser, {"prog", "--gr_mode", "exact", "--gr_user", "false"})).to_equal(std::string{});
+    expect(parser.has<"gr_depth">()).to_be_true();
+    expect(parser.has<"gr_tol">()).to_be_false();
+}
+
+TEST_CASE("a second parse reactivates a group") {
+    cli::ArgParser parser("prog");
+    add_grouped_args(parser);
+    expect(parse_error(parser, {"prog"})).to_equal(std::string{});
+    expect(parse_error(parser, {"prog", "--gr_mode", "exact"})).to_equal(std::string{});
+    int depth = parser.get<"gr_depth", int>();
+    expect(depth).to_equal(3);
+}
+
+TEST_CASE("inactive argument in the config file throws, unless the CLI activates it") {
+    const std::string path = "/tmp/argparser_test_group.toml";
+    {
+        std::ofstream f(path);
+        f << "gr_depth = 9\n";
+    }
+    cli::ArgParser parser("prog");
+    add_grouped_args(parser);
+    expect(parse_error(parser, {"prog", "--config", path.c_str()})).to_equal(std::string{"--gr_depth needs --gr_mode exact"});
+    expect(parse_error(parser, {"prog", "--config", path.c_str(), "--gr_mode", "exact"})).to_equal(std::string{});
+    int depth = parser.get<"gr_depth", int>();
+    expect(depth).to_equal(9);
+}
+
+TEST_CASE("a group keyed on an inactive argument is inactive, without nesting") {
+    cli::ArgParser parser("prog");
+    parser.add<"gr_k1", bool>().default_val(false);
+    parser.add_group<"gr_k1">("One", true, [&] { parser.add<"gr_k2", bool>().default_val(true); });
+    parser.add_group<"gr_k2">("Two", true, [&] { parser.add<"gr_k3", int>().default_val(1); });
+    expect(parse_error(parser, {"prog", "--gr_k3", "1"})).to_equal(std::string{"--gr_k3 needs --gr_k1 true"});
+}
+
+TEST_CASE("group with several values") {
+    cli::ArgParser parser("prog");
+    parser.add<"gr_n", int>().default_val(0);
+    parser.add_group<"gr_n">("Small", {1, 2}, [&] { parser.add<"gr_small", int>().default_val(0); });
+    expect(parse_error(parser, {"prog", "--gr_n", "2", "--gr_small", "5"})).to_equal(std::string{});
+    expect(parse_error(parser, {"prog", "--gr_n", "3", "--gr_small", "5"})).to_equal(std::string{"--gr_small needs --gr_n 1|2"});
+}
+
+TEST_CASE("require() inside a group applies only while it is active") {
+    cli::ArgParser parser("prog");
+    parser.add<"gr_on", bool>().default_val(false);
+    parser.add_group<"gr_on">("On", true, [&] { parser.add<"gr_req", int>().require(); });
+    expect(parse_error(parser, {"prog"})).to_equal(std::string{});
+    expect(parse_error(parser, {"prog", "--gr_on"})).to_equal(std::string{"required argument missing: --gr_req"});
+}
+
+TEST_CASE("add_group rejects an unknown key and an impossible value") {
+    cli::ArgParser parser("prog");
+    expect_throws(cli::ParseError, parser.add_group<"gr_nokey">("X", true, [] {}));
+    parser.add<"gr_pick", std::string>().default_val("a").allow({"a", "b"});
+    expect_throws(cli::ParseError, parser.add_group<"gr_pick">("X", "c", [] {}));
+}
+
+TEST_CASE("an exception in register_args does not leave the group open") {
+    cli::ArgParser parser("prog");
+    parser.add<"gr_ex", bool>().default_val(false);
+    expect_throws(std::runtime_error, parser.add_group<"gr_ex">("X", true, [] { throw std::runtime_error("boom"); }));
+    parser.add<"gr_out", int>().default_val(4);
+    expect(parse_error(parser, {"prog", "--gr_out", "5"})).to_equal(std::string{});
+}
+
+TEST_CASE("help lists the ungrouped arguments first, then each group") {
+    cli::ArgParser parser("prog");
+    add_grouped_args(parser);
+    const auto help = parser.help_str();
+    const auto after = help.find("--gr_after <");
+    const auto outer = help.find("Exact options (only with --gr_mode exact):");
+    const auto inner = help.find("User options (only with --gr_mode exact, --gr_user true):");
+    expect(after < outer && outer < inner && inner != std::string::npos).to_be_true();
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Path checks
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST_SUITE("path checks")
+
+TEST_CASE("require_exists accepts an existing file and makes it absolute") {
+    const auto dir = std::filesystem::temp_directory_path();
+    std::ofstream(dir / "argparser_test_file.txt") << "x";
+    const auto relative = std::filesystem::relative(dir / "argparser_test_file.txt").string();
+    cli::ArgParser parser("prog");
+    parser.add<"pa_in", std::string>().require().require_exists();
+    expect(parse_error(parser, {"prog", "--pa_in", relative.c_str()})).to_equal(std::string{});
+    std::string path = parser.get<"pa_in", std::string>();
+    expect(std::filesystem::path(path).is_absolute()).to_be_true();
+    expect_throws(cli::ParseError, parser.set<"pa_in">(std::string{"/no/such/file"}));
+}
+
+TEST_CASE("require_exists rejects missing files, directories and a required empty path") {
+    cli::ArgParser parser("prog");
+    parser.add<"pa_miss", std::string>().require().require_exists();
+    expect(parse_error(parser, {"prog", "--pa_miss", "/no/such/file"})).to_equal(std::string{"--pa_miss: file '/no/such/file' does not exist"});
+    expect(parse_error(parser, {"prog", "--pa_miss", "/"}).empty()).to_be_false();
+    expect(parse_error(parser, {"prog", "--pa_miss", ""})).to_equal(std::string{"--pa_miss: empty path"});
+}
+
+TEST_CASE("require_parent checks only the directory, empty means none") {
+    cli::ArgParser parser("prog");
+    parser.add<"pa_out", std::string>().default_val("").require_parent();
+    expect(parse_error(parser, {"prog"})).to_equal(std::string{});
+    std::string path = parser.get<"pa_out", std::string>();
+    expect(path.empty()).to_be_true();
+    expect(parse_error(parser, {"prog", "--pa_out", "/tmp/argparser_not_created"})).to_equal(std::string{});
+    expect(parse_error(parser, {"prog", "--pa_out", "/no/such/out"})).to_equal(std::string{"--pa_out: directory '/no/such' does not exist"});
+}
+
+TEST_CASE("an overridden default path is not checked") {
+    cli::ArgParser parser("prog");
+    parser.add<"pa_def", std::string>().default_val("/no/such/file").require_exists();
+    expect(parse_error(parser, {"prog", "--pa_def", ""})).to_equal(std::string{});
+    expect(parse_error(parser, {"prog"}).empty()).to_be_false();
+}
+
+TEST_CASE("path checks are skipped in an inactive group") {
+    cli::ArgParser parser("prog");
+    parser.add<"pa_on", bool>().default_val(false);
+    parser.add_group<"pa_on">("On", true, [&] { parser.add<"pa_grp", std::string>().default_val("/no/such/file").require_exists(); });
+    expect(parse_error(parser, {"prog"})).to_equal(std::string{});
+    expect(parse_error(parser, {"prog", "--pa_on"}).empty()).to_be_false();
+}
+
+TEST_CASE("path checks apply only to string arguments") {
+    cli::ArgParser parser("prog");
+    expect_throws(cli::ParseError, parser.add<"pa_int", int>().require_exists());
+    expect_throws(cli::ParseError, parser.add<"pa_dbl", double>().require_parent());
+}
